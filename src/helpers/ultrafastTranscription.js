@@ -95,6 +95,40 @@ export function collapseCjkSpaces(text) {
   return text.replace(CJK_SPACED, "$1");
 }
 
+// uh, uhh, uhm, um, umm, erm, as whole words. Lowercase or capitalized only,
+// so an acronym like "UM" stays; "uh-huh" stays too. "ah" and "er" are left
+// alone: they can be real words.
+const FILLER = String.raw`(?<![\p{L}\p{N}'’-])(?:[Uu](?:h+m*|m+)|[Ee]rm+)(?![\p{L}\p{N}'’-])`;
+// The punctuation a filler drags along: "uh," "uh…" "uh...".
+const TRAILING = String.raw`(?:[ \t]*(?:,|\.{3}|…))?`;
+const FILLER_BETWEEN_COMMAS = new RegExp(String.raw`,[ \t]*${FILLER}[ \t]*(?:,|\.{3}|…)`, "gu");
+const FILLER_OPENING_SENTENCE = new RegExp(
+  String.raw`(^|[.!?][ \t]+|\n[ \t]*)${FILLER}${TRAILING}[ \t]*(\p{Ll})?`,
+  "gu"
+);
+const FILLER_BEFORE_END = new RegExp(String.raw`,?[ \t]*${FILLER}(?=[ \t]*(?:[.!?]|$))`, "gmu");
+const FILLER_INSIDE = new RegExp(String.raw`[ \t]+${FILLER}${TRAILING}(?=[ \t])`, "gu");
+
+/**
+ * Removes the "uh"/"um" fillers Polished Ultrafast is told to drop but
+ * occasionally keeps ("talking through my, uh, headset" → "talking through my
+ * headset"), with the commas they brought. Repeated phrases are left as they
+ * are: telling a stutter from intended repetition takes the model.
+ */
+export function stripFillerWords(text) {
+  if (typeof text !== "string" || !text) return text;
+  const stripped = text
+    .replace(FILLER_BETWEEN_COMMAS, " ")
+    .replace(FILLER_OPENING_SENTENCE, (_, before, next) => before + (next?.toUpperCase() ?? ""))
+    .replace(FILLER_BEFORE_END, "")
+    .replace(FILLER_INSIDE, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([,.!?])/g, "$1")
+    .trim();
+  // A dictation that was nothing but fillers ("Uh.") leaves only punctuation.
+  return /^[\s\p{P}]*$/u.test(stripped) ? "" : stripped;
+}
+
 function joinLabels(labels) {
   if (labels.length <= 2) return labels.join(" and ");
   return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]}`;
@@ -108,7 +142,9 @@ function joinLabels(labels) {
  */
 export function withUltrafastTranscription(settings) {
   if (!settings?.geminiUltrafastEnabled) return settings;
-  const preview = parseUltrafastPreview(settings.geminiUltrafastPreview ?? ULTRAFAST_PREVIEW_DEFAULT);
+  const preview = parseUltrafastPreview(
+    settings.geminiUltrafastPreview ?? ULTRAFAST_PREVIEW_DEFAULT
+  );
   const { provider, model } = preview ?? ULTRAFAST_BATCH_FALLBACK;
   const languages = parseUltrafastLanguages(settings.geminiUltrafastLanguages);
   const languageSettings = {};

@@ -60,6 +60,7 @@ import {
 import {
   buildUltrafastLanguageClause,
   collapseCjkSpaces,
+  stripFillerWords,
   withUltrafastTranscription,
 } from "./ultrafastTranscription.js";
 
@@ -2703,6 +2704,9 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       throw new Error("Gemini Ultrafast output hit the output limit");
     }
     let text = collapseCjkSpaces((response.text || "").trim());
+    // Polished is told to drop fillers but now and then keeps an "uh" or "um";
+    // Verbatim keeps them on purpose.
+    if (cleanupEnabled) text = stripFillerWords(text);
     // Far more words than the recording could hold: the model answered or
     // drafted instead of transcribing.
     if (durationSeconds && text.split(/\s+/).length > durationSeconds * 6 + 30) {

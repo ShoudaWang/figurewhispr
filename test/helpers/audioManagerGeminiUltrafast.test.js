@@ -115,6 +115,21 @@ test("Ultrafast removes the spaces Gemini sometimes puts between Chinese words",
   assert.equal(result.text, "在大人的陪同下，一起骑自行车，需要 34 个小时。");
 });
 
+test("Polished Ultrafast drops an uh or um the model kept; Verbatim keeps them", async (t) => {
+  const spoken = "I think I'm talking through my, uh, headset. Um, so?";
+  for (const [useCleanupModel, expected] of [
+    [true, "I think I'm talking through my headset. So?"],
+    [false, spoken],
+  ]) {
+    const { window, createManager } = await load(t, { useCleanupModel });
+    stubUltrafastIpc(window, { text: spoken, model: "m", truncated: false });
+    const result = await ultrafastManager(createManager).processWithGeminiUltrafast(wav(), {
+      durationSeconds: 6,
+    });
+    assert.equal(result.text, expected, `useCleanupModel: ${useCleanupModel}`);
+  }
+});
+
 test("Ultrafast sends GeminiWhisperLite's single-pass prompt with the cleanup instructions", async (t) => {
   const { window, createManager } = await load(t, { useCleanupModel: true });
   const calls = stubUltrafastIpc(window, { text: "Done.", model: "m", truncated: false });

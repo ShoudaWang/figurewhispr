@@ -6,6 +6,7 @@ import {
   ULTRAFAST_PREVIEW_DEFAULT,
   buildUltrafastLanguageClause,
   collapseCjkSpaces,
+  stripFillerWords,
   formatUltrafastLanguages,
   parseUltrafastLanguages,
   formatUltrafastPreview,
@@ -151,7 +152,11 @@ test("Gemini Live sessions carry several hinted languages; other providers do no
     geminiUltrafastEnabled: true,
     geminiUltrafastLanguages: "en-US,zh-CN",
   });
-  const gemini = buildStreamingSessionOptions({ providerName: "gemini", settings, language: "auto" });
+  const gemini = buildStreamingSessionOptions({
+    providerName: "gemini",
+    settings,
+    language: "auto",
+  });
   assert.deepEqual(gemini.languages, ["en-US", "zh-CN"]);
   assert.equal(gemini.language, undefined);
   const deepgram = buildStreamingSessionOptions({ providerName: "deepgram", settings });
@@ -172,4 +177,38 @@ test("spaces Gemini puts between Chinese or Japanese words are removed", () => {
   // Line breaks between CJK sentences are kept.
   assert.equal(collapseCjkSpaces("第一段。\n第二段。"), "第一段。\n第二段。");
   assert.equal(collapseCjkSpaces(""), "");
+});
+
+test("stripFillerWords removes uh and um with the commas they brought", () => {
+  const cases = [
+    [
+      "I think I'm talking through my, uh, through my, uh, headset. So, how do you think?",
+      "I think I'm talking through my through my headset. So, how do you think?",
+    ],
+    ["Show the uh dialog.", "Show the dialog."],
+    ["Uh, we need to ship it.", "We need to ship it."],
+    ["Um... I think so. Uh, yes.", "I think so. Yes."],
+    ["It works, um.", "It works."],
+    ["We talked about it, uh", "We talked about it"],
+    ["Talking uh, to you", "Talking to you"],
+    ["I said umm, maybe uhm later, erm, today.", "I said maybe later today."],
+    ["First line.\nUm, second line.", "First line.\nSecond line."],
+  ];
+  for (const [input, expected] of cases) assert.equal(stripFillerWords(input), expected, input);
+});
+
+test("stripFillerWords leaves real words, acronyms and other sounds alone", () => {
+  for (const text of [
+    "The UM team said uh-huh about the umbrella, humble drum.",
+    "Hmm, ah, er, that's fine.",
+    "Yeah, I was like, you know, done.",
+  ]) {
+    assert.equal(stripFillerWords(text), text);
+  }
+});
+
+test("stripFillerWords turns a dictation of nothing but fillers into nothing", () => {
+  assert.equal(stripFillerWords("Uh."), "");
+  assert.equal(stripFillerWords("Um, uh..."), "");
+  assert.equal(stripFillerWords(""), "");
 });
