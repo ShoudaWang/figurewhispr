@@ -1270,29 +1270,179 @@ test("a capacity-refused managed commit closes and uploads the whole short captu
   assert.deepEqual(errors, []);
 });
 
-test("other streaming providers still surface a dropped stream and auto-stop", async (t) => {
+// A BYOK live stream (e.g. Gemini Live) whose transcript is only partial once
+// it fails: the kept recording is transcribed on the user's own provider.
+function createByokStartingManager(AudioManager, providerName, provider) {
+  const started = createStartingManager(AudioManager, { providerName, provider });
+  const batches = [];
+  started.manager.processWithOpenAIAPI = async (blob) => {
+    batches.push(await blob.text());
+    return { text: "the whole dictation", source: "gemini" };
+  };
+  started.manager.processWithOpenWhisprCloud = async () =>
+    assert.fail("BYOK audio never goes to Cloud");
+  return { ...started, batches };
+}
+
+function liveStreamProvider(overrides = {}) {
+  return startingOrukeetProvider({ finalizeAcknowledged: false, ...overrides });
+}
+
+test("a BYOK stream dropped mid-recording keeps recording and transcribes the whole recording", async (t) => {
   const AudioManager = await loadManagerClass(t);
-  useManagedOrukeetSettings();
   installCapture(t);
   let raise;
-  const provider = startingOrukeetProvider({
+  let partial;
+  let final;
+  const provider = liveStreamProvider({
     onError: (listener) => {
       raise = listener;
       return () => {};
     },
-    finalizeAcknowledged: false,
+    onPartial: (listener) => {
+      partial = listener;
+      return () => {};
+    },
+    onFinal: (listener) => {
+      final = listener;
+      return () => {};
+    },
+    stop: async () => ({ success: true, text: "the whole" }),
   });
-  const { manager, errors } = createStartingManager(AudioManager, {
-    providerName: "openai-realtime",
-    provider,
+  const { manager, errors, batches, completions } = createByokStartingManager(
+    AudioManager,
+    "gemini",
+    provider
+  );
+
+  assert.equal(await manager.startStreamingRecording(), true);
+  final("the whole");
+  raise("Connection lost (code: 1006)");
+  partial("stale words from a dead socket");
+
+  assert.equal(manager.isStreaming, true, "the recording is not cut off");
+  assert.equal(manager._streamingStopPromise, null);
+  assert.equal(
+    manager.streamingPartialText,
+    "",
+    "a failed-over stream no longer moves the preview"
+  );
+  const pcm = speechPcm();
+  manager.streamingProcessor.port.onmessage({ data: pcm });
+  assert.deepEqual(provider.sent, [], "frames stop going to the dead socket");
+
+  await manager.stopStreamingRecording();
+
+  assert.deepEqual(batches, ["opening words"]);
+  assert.equal(completions.at(-1)?.text, "the whole dictation");
+  assert.deepEqual(errors, []);
+});
+
+test("a full-recording transcription that fails after a drop pastes the live transcript", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  let raise;
+  const provider = liveStreamProvider({
+    onError: (listener) => {
+      raise = listener;
+      return () => {};
+    },
+    stop: async () => ({ success: true, text: "the opening words" }),
   });
+  const { manager, errors, completions } = createByokStartingManager(
+    AudioManager,
+    "openai-realtime",
+    provider
+  );
+  manager.processWithOpenAIAPI = async () => {
+    throw Object.assign(new Error("network down"), { code: "NETWORK_ERROR" });
+  };
 
   assert.equal(await manager.startStreamingRecording(), true);
   raise("Connection lost");
+  manager.streamingFinalText = "the opening words";
+  await manager.stopStreamingRecording();
 
-  assert.equal(errors[0].title, "Streaming Error");
-  assert.ok(manager._streamingStopPromise, "the recording auto-stops");
-  await manager._streamingStopPromise;
+  assert.equal(completions.at(-1)?.text, "the opening words");
+  assert.deepEqual(errors, []);
+});
+
+test("a BYOK stream that fails to start keeps the capture for the full transcription", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  const provider = liveStreamProvider({
+    start: async () => ({ success: false, error: "Gemini Live closed before ready (code: 1011)" }),
+  });
+  const { manager, errors, batches, completions } = createByokStartingManager(
+    AudioManager,
+    "gemini",
+    provider
+  );
+
+  assert.equal(await manager.startStreamingRecording(), true);
+  assert.equal(manager.isRecording, true);
+  assert.equal(manager._streamingFailoverReason, "stream_start_failed");
+  await manager.stopStreamingRecording();
+
+  assert.deepEqual(batches, ["opening words"]);
+  assert.equal(completions.at(-1)?.text, "the whole dictation");
+  assert.deepEqual(errors, []);
+});
+
+test("a start refused for the provider's key is still reported at once", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  const provider = liveStreamProvider({
+    start: async () => ({ success: false, code: "INVALID_KEY", error: "Invalid Gemini API key" }),
+  });
+  const { manager, errors, batches } = createByokStartingManager(AudioManager, "gemini", provider);
+  manager.cleanupStreaming = async () => {};
+
+  assert.equal(await manager.startStreamingRecording(), false);
+  assert.equal(errors[0]?.title, "Streaming Error");
+  assert.deepEqual(batches, []);
+});
+
+test("a stop pressed while the stream hangs connecting fails over within the grace", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  let connect;
+  let closes = 0;
+  const provider = liveStreamProvider({
+    // Never answers on its own, like a token fetch or handshake that hangs.
+    start: () =>
+      new Promise((resolve) => {
+        connect = () => resolve({ success: true });
+      }),
+    stop: async () => {
+      closes += 1;
+      return { success: true, text: "" };
+    },
+  });
+  const { manager, errors, batches, completions } = createByokStartingManager(
+    AudioManager,
+    "gemini",
+    provider
+  );
+
+  const starting = manager.startStreamingRecording();
+  while (!connect) await new Promise((resolve) => setImmediate(resolve));
+  const stoppedAt = Date.now();
+  await manager.stopStreamingRecording();
+  await starting;
+  while (manager._streamingStopPromise) await manager._streamingStopPromise;
+
+  assert.ok(Date.now() - stoppedAt < 4000, "the stop does not wait out the connect timeout");
+  assert.equal(manager.isRecording, false);
+  assert.deepEqual(batches, ["opening words"]);
+  assert.equal(completions.at(-1)?.text, "the whole dictation");
+  assert.deepEqual(errors, []);
+
+  // A connection that lands after giving up is closed rather than kept warm.
+  const closesBefore = closes;
+  connect();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closes, closesBefore + 1);
 });
 
 test("a failed-over upload error is reported and kept for retry, not shown as silence", async (t) => {

@@ -39,6 +39,14 @@ function outputTokenBudget(durationSeconds) {
   return Math.min(16384, Math.max(512, Math.ceil(seconds * 12)));
 }
 
+// A request Gemini never answers would hold the dictation forever. Past this
+// the renderer falls back to the live transcript or the batch model. Generous:
+// a long recording uploads and generates for a while.
+function requestTimeoutMs(durationSeconds) {
+  const seconds = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 120;
+  return Math.min(120_000, Math.round(20_000 + seconds * 500));
+}
+
 function extractText(data) {
   const parts = data?.candidates?.[0]?.content?.parts || [];
   return parts
@@ -59,6 +67,7 @@ async function runGeminiUltrafastDictation(
     durationSeconds,
     apiKey,
     signal,
+    timeoutMs = requestTimeoutMs(durationSeconds),
   },
   fetchImpl
 ) {
@@ -104,15 +113,45 @@ async function runGeminiUltrafastDictation(
     "transcription"
   );
 
-  const started = Date.now();
   const doFetch = fetchImpl || ((url, init) => net.fetch(url, init));
+  const timeout = new AbortController();
+  let timer;
+  const timedOut = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timeout.abort();
+      debugLogger.warn("Gemini ultrafast dictation timed out", { model: resolvedModel, timeoutMs });
+      reject(
+        Object.assign(new Error(`Gemini Ultrafast did not answer within ${timeoutMs} ms`), {
+          code: "TIMEOUT",
+        })
+      );
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      requestUltrafast({
+        doFetch,
+        model: resolvedModel,
+        apiKey,
+        body,
+        signal: signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
+      }),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestUltrafast({ doFetch, model, apiKey, body, signal }) {
+  const started = Date.now();
   const response = await doFetch(
-    `${GEMINI_API_BASE}/${encodeURIComponent(resolvedModel)}:generateContent`,
+    `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
+      signal,
     }
   );
 
@@ -124,7 +163,7 @@ async function runGeminiUltrafastDictation(
     });
     throw providerHttpError({
       provider: "Gemini",
-      model: resolvedModel,
+      model,
       status: response.status,
       body: errorText,
       headers: response.headers,
@@ -143,7 +182,7 @@ async function runGeminiUltrafastDictation(
   debugLogger.info(
     "Gemini ultrafast dictation finished",
     {
-      model: resolvedModel,
+      model,
       ms: Date.now() - started,
       finishReason,
       chars: text.length,
@@ -161,7 +200,7 @@ async function runGeminiUltrafastDictation(
   }
   return {
     text,
-    model: resolvedModel,
+    model,
     finishReason,
     // Cut off by the output cap: likely a repetition loop or an answer rather
     // than a transcript. The renderer falls back to the two-step pipeline.
@@ -211,4 +250,5 @@ module.exports = {
   resetPrewarmForTests,
   DEFAULT_ULTRAFAST_MODEL,
   outputTokenBudget,
+  requestTimeoutMs,
 };

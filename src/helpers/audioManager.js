@@ -504,6 +504,39 @@ const isValidApiKey = (key, provider = "openai") => {
 const STREAMING_FINAL_QUIET_MS = 250;
 const STREAMING_FINAL_CEILING_MS = 2000;
 
+// The live stream is best effort. A stream that won't connect, drops, or stops
+// answering fails the session over to the recording the fallback recorder has
+// held since the mic opened, which is transcribed whole at stop; none of these
+// waits can hold that up. A cold connect takes ~0.4-1.5 s, and the providers
+// buffer only ~3 s of audio before the socket opens, so a slower one would
+// already have lost words.
+const STREAMING_START_TIMEOUT_MS = 5000;
+// A stop pressed while the stream still connects waits at most this long.
+const STREAMING_START_STOP_GRACE_MS = 1500;
+const STREAMING_FINALIZE_TIMEOUT_MS = 10000;
+const STREAMING_STOP_TIMEOUT_MS = 5000;
+// Start failures the full recording would hit too (the provider's key or
+// account), reported at once rather than after the user has finished speaking.
+// Ultrafast transcribes the recording on its own Gemini request, so there every
+// start failure fails over.
+const STREAMING_START_FAIL_FAST_CODES = new Set([
+  "API_KEY_MISSING",
+  "INVALID_KEY",
+  "AUTH_REQUIRED",
+  "AUTH_EXPIRED",
+  "LIMIT_REACHED",
+]);
+
+const settleWithin = (promise, ms, onTimeout) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(onTimeout()), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+
 // Both realtime providers share the dictation realtime IPC surface and differ
 // only in the token-provider id. Forcing `provider` here (even though
 // buildStreamingSessionOptions already stamps it) is pinned by
@@ -1286,6 +1319,80 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   // socket, its final and its disconnect belong to the one that started.
   getActiveStreamingProviderName() {
     return this._activeStreamingProviderName ?? this.getStreamingProviderName();
+  }
+
+  // Whether a start failure leaves the recording running on its fallback
+  // recorder. A provider key or account problem would fail the full-recording
+  // transcription the same way, so it is reported now, unless Ultrafast
+  // transcribes the recording on its own Gemini request.
+  _startFailureFailsOver(error) {
+    if (error?.name === "AbortError") return false;
+    if (!STREAMING_START_FAIL_FAST_CODES.has(error?.code)) return true;
+    return this.shouldUseGeminiUltrafast(getSettings(), getManagedTranscriptionResolution());
+  }
+
+  // The stream only feeds the live preview and the streamed transcript, so a
+  // start that hangs must not hold the recording: past the timeout, or shortly
+  // after the user asks to stop, the session fails over to the full recording.
+  // Without a fallback recorder there is nothing to fail over to, so the start
+  // runs to its own timeout. A start that connects after giving up is closed,
+  // so its socket isn't reused warm with this recording's audio in it.
+  _boundStreamingStart(provider, startPromise, sessionId, failsOver) {
+    if (!failsOver) return startPromise;
+    let timer = null;
+    let deadline = performance.now() + STREAMING_START_TIMEOUT_MS;
+    let gaveUp = false;
+    const timedOut = new Promise((_, reject) => {
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(
+          () => {
+            gaveUp = true;
+            reject(
+              Object.assign(new Error("Live transcription did not connect in time"), {
+                code: "STREAM_START_TIMEOUT",
+              })
+            );
+          },
+          Math.max(0, deadline - performance.now())
+        );
+      };
+      this._streamingStartStopNudge = () => {
+        deadline = Math.min(deadline, performance.now() + STREAMING_START_STOP_GRACE_MS);
+        arm();
+      };
+      if (this.stopRequestedDuringStreamingStart) this._streamingStartStopNudge();
+      else arm();
+    });
+    startPromise.then(
+      (res) => {
+        if (!gaveUp || !res?.success) return;
+        const active = this._activeStreamingSessionId;
+        if (active !== null && active !== undefined && active !== sessionId) return;
+        logger.debug("Closing a live transcription that connected too late", {}, "streaming");
+        Promise.resolve(provider.stop?.()).catch(() => {});
+      },
+      () => {}
+    );
+    return Promise.race([startPromise, timedOut]).finally(() => {
+      clearTimeout(timer);
+      this._streamingStartStopNudge = null;
+    });
+  }
+
+  // The live stream failed (never connected, dropped, or stopped answering).
+  // The recording continues without it: frames stop going to the socket, the
+  // live preview goes away, and stop transcribes the whole recording.
+  _failOverStreamingSession(reason) {
+    if (this._streamingFailoverReason) return;
+    this._streamingFailoverReason = reason;
+    logger.warn(
+      "Live transcription failed; the full recording will be transcribed at stop",
+      { reason, provider: this.getActiveStreamingProviderName() },
+      "streaming"
+    );
+    this.streamingTextBump?.();
+    void window.electronAPI?.hideDictationPreview?.()?.catch?.(() => {});
   }
 
   // Only the session that set the active fields clears them: a newer start
@@ -5700,7 +5807,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         providerName,
         cloudTranscriptionMode: getSettings().cloudTranscriptionMode,
       });
-      const failsOver = Boolean(this.streamingFallbackRecorder) && managedOrukeet;
+      const failsOver = Boolean(this.streamingFallbackRecorder);
       // Managed Orukeet cues the user before its session exists, and main can drop
       // what reaches a connection it replaces (a warmup for another route, a failed
       // one, a session retry). So its audio waits here until the session has started.
@@ -5735,15 +5842,17 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       this.streamingTextBump = null;
       this.streamingTextDebounce = null;
 
+      // A failed-over session's stream is dead to it: whatever it still says
+      // would only move a preview the recording no longer follows.
       const partialCleanup = provider.onPartial((text) => {
-        if (!ownsSession()) return;
+        if (!ownsSession() || this._streamingFailoverReason) return;
         this.streamingPartialText = text;
         this.streamingTextBump?.();
         this.onPartialTranscript?.(text);
       });
 
       const finalCleanup = provider.onFinal((text) => {
-        if (!ownsSession()) return;
+        if (!ownsSession() || this._streamingFailoverReason) return;
         // text = accumulated final text from streaming provider.
         // Extract just the new segment (delta from previous accumulated final).
         const prevLen = this.streamingFinalText.length;
@@ -5759,12 +5868,13 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       const errorCleanup = provider.onError((error) => {
         if (!ownsSession()) return;
         logger.error("Streaming provider error", { error }, "streaming");
-        // Managed Orukeet refuses a second concurrent recording on the account
-        // and can drop a socket mid-recording. The fallback recorder has the
-        // whole capture, so keep recording and let stop upload it to Cloud
-        // rather than cutting the user off behind an error.
+        // A stream can drop mid-recording (a dead network, a session cap;
+        // managed Orukeet also refuses a second concurrent recording on the
+        // account). The fallback recorder has the whole capture, so keep
+        // recording and let stop transcribe all of it rather than cutting the
+        // user off behind an error.
         if (failsOver) {
-          this._streamingFailoverReason ??= "stream_no_final";
+          this._failOverStreamingSession(managedOrukeet ? "stream_no_final" : "stream_error");
           return;
         }
         this.onError?.({
@@ -5839,43 +5949,64 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
               appCategory: this.lastToneAppCategory,
             });
 
-      // 4. Connect WebSocket.
-      const result = await withSessionRefresh(async () => {
-        const streamingSettings = getSettings();
-        const { useLocalWhisper } = streamingSettings;
-        const sessionOptions = buildStreamingSessionOptions({
-          providerName,
-          settings: streamingSettings,
-          language: this.getEffectiveSttLanguage(streamingSettings),
-          keyterms: this.getKeyterms(),
-          voiceAgentRequested: this.voiceAgentRequested,
-          pipelineOptions: this._activePipelineOptions,
-        });
-        // Decided from the credentials this session opens with, so a mode
-        // switch before stop cannot move its words in or out of Cloud usage.
-        this._streamingMeteredByCloud = isCloudMeteredStream(sessionOptions);
-        const res = await provider.start(sessionOptions);
-        // The user is gone: no upgrade prompt, session refresh or retry for this answer.
-        if (startWasCancelled()) return res;
+      // 4. Connect WebSocket. The capture is already running, so a stream that
+      //    fails or hangs here fails the session over to the full recording
+      //    instead of discarding what the user is saying.
+      let result;
+      try {
+        result = await withSessionRefresh(async () => {
+          const streamingSettings = getSettings();
+          const { useLocalWhisper } = streamingSettings;
+          const sessionOptions = buildStreamingSessionOptions({
+            providerName,
+            settings: streamingSettings,
+            language: this.getEffectiveSttLanguage(streamingSettings),
+            keyterms: this.getKeyterms(),
+            voiceAgentRequested: this.voiceAgentRequested,
+            pipelineOptions: this._activePipelineOptions,
+          });
+          // Decided from the credentials this session opens with, so a mode
+          // switch before stop cannot move its words in or out of Cloud usage.
+          this._streamingMeteredByCloud = isCloudMeteredStream(sessionOptions);
+          const res = await this._boundStreamingStart(
+            provider,
+            provider.start(sessionOptions),
+            sessionId,
+            failsOver
+          );
+          // The user is gone: no upgrade prompt, session refresh or retry for this answer.
+          if (startWasCancelled()) return res;
 
-        return this.classifyStreamingStartResult(res, { useLocalWhisper });
-      });
+          return this.classifyStreamingStartResult(res, { useLocalWhisper });
+        });
+      } catch (startError) {
+        if (startWasCancelled() || !failsOver || !this._startFailureFailsOver(startError)) {
+          throw startError;
+        }
+        logger.warn(
+          "Live transcription did not start; recording continues for the full transcription",
+          { provider: providerName, error: startError.message, code: startError.code },
+          "streaming"
+        );
+        this.streamingFallbackReason =
+          startError.code === "STREAM_START_TIMEOUT"
+            ? "stream_start_timeout"
+            : "stream_start_failed";
+        result = { needsFallback: true };
+      }
       const tWs = performance.now();
       this._settleStreamingStart();
       if (startWasCancelled()) return false;
 
-      // A managed Orukeet start failure (refused socket, account cap, outage)
-      // keeps this capture: the fallback recorder has held the audio since the
-      // mic opened, and reopening the mic for a batch recording would lose it.
+      // A failed start (a managed Orukeet refusal, account cap or outage; any
+      // stream that errors or doesn't connect in time) keeps this capture: the
+      // fallback recorder has held the audio since the mic opened, and
+      // reopening the mic for a batch recording would lose it.
       if (result.needsFallback && this.streamingFallbackReason && this.streamingFallbackRecorder) {
-        this._streamingFailoverReason = this.streamingFallbackReason;
+        const reason = this.streamingFallbackReason;
         this.streamingFallbackReason = null;
         heldFrames = null;
-        logger.info(
-          "Managed Orukeet unavailable, recording for the Cloud upload",
-          { reason: this._streamingFailoverReason },
-          "streaming"
-        );
+        this._failOverStreamingSession(reason);
         if (this.stopRequestedDuringStreamingStart) {
           this.stopRequestedDuringStreamingStart = false;
           return this.stopStreamingRecording();
@@ -6025,6 +6156,8 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     if (this.streamingStartInProgress) {
       this.stopRequestedDuringStreamingStart = true;
       logger.debug("Streaming stop requested while start is in progress", {}, "streaming");
+      // A connect that is still pending gets a short grace, not its full timeout.
+      this._streamingStartStopNudge?.();
       return true;
     }
 
@@ -6349,11 +6482,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
 
     // 3. Finalize tells the provider to process any buffered audio and send final results.
     //    Wait for the transcript to settle before disconnecting. An Ultrafast
-    //    result is already the final text, so the stream just closes.
-    if (ultrafastResult) {
+    //    result is already the final text, and a failed-over stream's is not
+    //    the transcript, so then the stream just closes.
+    if (ultrafastResult || this._streamingFailoverReason) {
       // Nothing waits on the stream's final transcript.
     } else if (provider.finalizeAcknowledged) {
-      const result = await (acknowledgedFinal || provider.finalize());
+      const result = await settleWithin(
+        acknowledgedFinal || provider.finalize(),
+        STREAMING_FINALIZE_TIMEOUT_MS,
+        () => {
+          this._failOverStreamingSession("stream_finalize_timeout");
+          return { success: false, error: "Streaming finalization timed out" };
+        }
+      );
       finalAcknowledged = result?.success === true;
       if (finalAcknowledged) orukeetFinal = result;
       if (finalAcknowledged && typeof result.text === "string") {
@@ -6372,10 +6513,21 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     if (wasCancelled()) return abandonFinalization();
     const tForceEndpoint = performance.now();
 
-    const stopResult = await provider.stop().catch((e) => {
-      logger.debug("Streaming disconnect error", { error: e.message }, "streaming");
-      return { success: false };
-    });
+    // A disconnect that hangs leaves a stream whose last words may never have
+    // arrived, so the recording is transcribed instead.
+    const stopResult = await settleWithin(
+      Promise.resolve()
+        .then(() => provider.stop())
+        .catch((e) => {
+          logger.debug("Streaming disconnect error", { error: e.message }, "streaming");
+          return { success: false };
+        }),
+      STREAMING_STOP_TIMEOUT_MS,
+      () => {
+        if (!ultrafastResult) this._failOverStreamingSession("stream_stop_timeout");
+        return { success: false };
+      }
+    );
     const tTerminate = performance.now();
 
     finalText =
@@ -6478,12 +6630,123 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       );
     }
 
+    // A failed-over recording (the stream never connected, dropped, or stopped
+    // answering) has at most part of the dictation in its streamed text, so the
+    // whole recording is transcribed. Routed so BYOK audio and cloud audio never
+    // cross over (see resolveStreamingFallbackTarget).
+    const failoverReason = ultrafastResult ? null : this._streamingFailoverReason;
+    // No stream will transcribe a failed-over recording, so it uploads at any
+    // length, unless it was the silence the batch speech gate skips.
+    const failoverSilent =
+      Boolean(failoverReason) &&
+      getLocalSpeechGateDecision(this._streamingSpeechGateState).reason === "silence";
+    if (failoverSilent) {
+      logger.info("Speech gate skipped the failed-over upload", { failoverReason }, "streaming");
+    }
+    // A failed-over recording has no other transcript, so a failure to
+    // transcribe it ends as a batch recording's would. A stream that produced
+    // no text still ends quietly on a real failure, but keeps a recording that
+    // reads as silence for a retry, as batch does.
+    const failBatchFallback = (error) => {
+      const outcome = transcriptionFailureOutcome(error);
+      // A transcript the fallback produced before a later step failed is
+      // reported and kept like the batch pipeline's.
+      if (!failoverReason && outcome.report && !error.transcript) return;
+      failureReport = outcome.report;
+      if (outcome.keepAudio) {
+        delivery.resultHandled = this.saveFailedTranscription(
+          error.message,
+          error.code || null,
+          { durationSeconds, analyticsOccurredAt: analyticsOccurredAt.toISOString() },
+          { transcript: error.transcript, clientTranscriptionId: error.transcriptClientId }
+        );
+      }
+    };
+    let batchFallbackAttempted = false;
+    // Transcribes the kept recording. With `streamedText`, a fallback that
+    // fails or hears nothing leaves that text as the transcript instead of
+    // ending the dictation. Returns "cancelled" when the dictation was
+    // cancelled meanwhile.
+    const runBatchFallback = async (message, { streamedText = "" } = {}) => {
+      batchFallbackAttempted = true;
+      const fail = (error) => {
+        if (streamedText) {
+          logger.warn(
+            "Full-recording transcription failed; using the live transcript",
+            { error: error.message, code: error.code, textLength: streamedText.length },
+            "streaming"
+          );
+          return;
+        }
+        failBatchFallback(error);
+      };
+      const target = resolveStreamingFallbackTarget(getSettings());
+      if (target === "skip") {
+        logger.warn(
+          "Skipping batch fallback: OpenWhispr Cloud session signed out",
+          {},
+          "streaming"
+        );
+        fail(cloudSignInRequiredError());
+        return "done";
+      }
+      logger.info(
+        message,
+        { durationSeconds, blobSize: fallbackBlob.size, target, failoverReason },
+        "streaming"
+      );
+      try {
+        // Cloud records usage server-side via /api/transcribe; BYOK has no metering.
+        const batchResult =
+          target === "cloud"
+            ? await this.processWithOpenWhisprCloud(
+                fallbackBlob,
+                {
+                  durationSeconds,
+                  analyticsOccurredAt: analyticsOccurredAt.toISOString(),
+                  // The tag feeds the Orukeet rollout's fallback rate; other
+                  // providers still fall back, just untagged. A managed
+                  // Orukeet failover's reason outlives the cached config a
+                  // refused start drops.
+                  ...(isOrukeetStream
+                    ? { streamingFallbackReason: failoverReason || "stream_no_final" }
+                    : {}),
+                },
+                wasCancelled
+              )
+            : await this.processWithOpenAIAPI(fallbackBlob, { durationSeconds }, wasCancelled);
+        if (wasCancelled()) return "cancelled";
+        if (batchResult?.text) {
+          finalText = batchResult.text;
+          usedBatchFallback = true;
+          batchFallbackResult = batchResult;
+          batchWarning = batchResult.warning || null;
+          logger.info("Batch fallback succeeded", { textLength: finalText.length }, "streaming");
+        }
+      } catch (fallbackErr) {
+        // The cancelled upload's rejection is the expected outcome.
+        if (wasCancelled()) return "cancelled";
+        logger.error("Batch fallback failed", { error: fallbackErr.message }, "streaming");
+        fail(fallbackErr);
+      }
+      return "done";
+    };
+    if (failoverReason && !failoverSilent && fallbackBlob?.size > 0) {
+      // Whatever the stream did transcribe stays the last resort.
+      const outcome = await runBatchFallback(
+        "Live transcription failed, transcribing the full recording",
+        { streamedText: finalText }
+      );
+      if (outcome === "cancelled") return true;
+    }
+
     // Orukeet renders speech outside its 25 languages as confident nonsense.
     // With a confident final estimate, send the kept recording through Cloud
     // as the same "auto" request the user makes without Orukeet, before any
     // cleanup spends a call on the discarded text.
     if (
       !ultrafastResult &&
+      !usedBatchFallback &&
       isOrukeetStream &&
       fallbackBlob?.size > 0 &&
       resolveStreamingFallbackTarget(stSettings) === "cloud" &&
@@ -6729,90 +6992,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       if (wasCancelled()) return true;
     }
 
-    // If streaming produced no text, fall back to batch — routed so BYOK audio
-    // and cloud audio never cross over (see resolveStreamingFallbackTarget).
-    const failoverReason = this._streamingFailoverReason;
-    // No stream will transcribe a failed-over recording, so it uploads at any
-    // length, unless it was the silence the batch speech gate skips.
-    const failoverSilent =
-      Boolean(failoverReason) &&
-      getLocalSpeechGateDecision(this._streamingSpeechGateState).reason === "silence";
-    if (failoverSilent) {
-      logger.info("Speech gate skipped the failed-over upload", { failoverReason }, "streaming");
-    }
-    // A failed-over recording has no other transcript, so a failure to
-    // transcribe it ends as a batch recording's would. A stream that produced
-    // no text still ends quietly on a real failure, but keeps a recording that
-    // reads as silence for a retry, as batch does.
-    const failBatchFallback = (error) => {
-      const outcome = transcriptionFailureOutcome(error);
-      // A transcript the fallback produced before a later step failed is
-      // reported and kept like the batch pipeline's.
-      if (!failoverReason && outcome.report && !error.transcript) return;
-      failureReport = outcome.report;
-      if (outcome.keepAudio) {
-        delivery.resultHandled = this.saveFailedTranscription(
-          error.message,
-          error.code || null,
-          { durationSeconds, analyticsOccurredAt: analyticsOccurredAt.toISOString() },
-          { transcript: error.transcript, clientTranscriptionId: error.transcriptClientId }
-        );
-      }
-    };
+    // If streaming produced no text, fall back to batch.
     if (
       !finalText &&
-      (failoverReason ? !failoverSilent : !finalAcknowledged && durationSeconds > 2) &&
+      !batchFallbackAttempted &&
+      !failoverReason &&
+      !finalAcknowledged &&
+      durationSeconds > 2 &&
       fallbackBlob?.size > 0
     ) {
-      const target = resolveStreamingFallbackTarget(getSettings());
-      if (target === "skip") {
-        logger.warn(
-          "Skipping batch fallback: OpenWhispr Cloud session signed out",
-          {},
-          "streaming"
-        );
-        failBatchFallback(cloudSignInRequiredError());
-      } else {
-        logger.info(
-          "Streaming produced no text, falling back to batch transcription",
-          { durationSeconds, blobSize: fallbackBlob.size, target },
-          "streaming"
-        );
-        try {
-          // Cloud records usage server-side via /api/transcribe; BYOK has no metering.
-          const batchResult =
-            target === "cloud"
-              ? await this.processWithOpenWhisprCloud(
-                  fallbackBlob,
-                  {
-                    durationSeconds,
-                    analyticsOccurredAt: analyticsOccurredAt.toISOString(),
-                    // The tag feeds the Orukeet rollout's fallback rate; other
-                    // providers still fall back, just untagged. Only managed
-                    // Orukeet fails over, and its reason outlives the cached
-                    // config a refused start drops.
-                    ...(failoverReason || isOrukeetStream
-                      ? { streamingFallbackReason: failoverReason || "stream_no_final" }
-                      : {}),
-                  },
-                  wasCancelled
-                )
-              : await this.processWithOpenAIAPI(fallbackBlob, { durationSeconds }, wasCancelled);
-          if (wasCancelled()) return true;
-          if (batchResult?.text) {
-            finalText = batchResult.text;
-            usedBatchFallback = true;
-            batchFallbackResult = batchResult;
-            batchWarning = batchResult.warning || null;
-            logger.info("Batch fallback succeeded", { textLength: finalText.length }, "streaming");
-          }
-        } catch (fallbackErr) {
-          // The cancelled upload's rejection is the expected outcome.
-          if (wasCancelled()) return true;
-          logger.error("Batch fallback failed", { error: fallbackErr.message }, "streaming");
-          failBatchFallback(fallbackErr);
-        }
-      }
+      const outcome = await runBatchFallback(
+        "Streaming produced no text, falling back to batch transcription"
+      );
+      if (outcome === "cancelled") return true;
     }
 
     if (finalText) {

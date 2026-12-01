@@ -5,6 +5,7 @@ const {
   prewarmGeminiUltrafast,
   resetPrewarmForTests,
   outputTokenBudget,
+  requestTimeoutMs,
 } = require("../../src/helpers/geminiUltrafast");
 
 const AUDIO = Buffer.from("fake-wav-bytes");
@@ -155,4 +156,24 @@ test("a failed prewarm is quiet", async () => {
     throw new Error("offline");
   });
   assert.deepEqual(result, { warmed: false, reason: "error" });
+});
+
+test("a request Gemini never answers times out so the dictation can fall back", async () => {
+  let signal;
+  const fetchImpl = (_url, init) => {
+    signal = init.signal;
+    return new Promise(() => {});
+  };
+
+  await assert.rejects(
+    runGeminiUltrafastDictation({ ...base, timeoutMs: 20 }, fetchImpl),
+    (error) => error.code === "TIMEOUT"
+  );
+  assert.equal(signal.aborted, true, "the hung request is aborted");
+});
+
+test("the request timeout grows with the recording and is capped", () => {
+  assert.equal(requestTimeoutMs(10), 25_000);
+  assert.equal(requestTimeoutMs(undefined), 80_000);
+  assert.equal(requestTimeoutMs(600), 120_000);
 });
