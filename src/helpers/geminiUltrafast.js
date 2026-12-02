@@ -242,11 +242,107 @@ async function prewarmGeminiUltrafast({ model, apiKey, now = Date.now() }, fetch
 
 function resetPrewarmForTests() {
   lastPrewarmAt = 0;
+  modelListCache = null;
+}
+
+// The models the user's key can run Ultrafast on, read from Google's model
+// list so a new Gemini shows up without an app update. Ultrafast needs a
+// general multimodal chat model: one that takes audio with a system prompt in
+// generateContent. The list has no audio flag, so the specialised families
+// (speech output, images, embeddings, Live, transcription, agents) are left
+// out by name.
+const MODEL_LIST_URL = `${GEMINI_API_BASE}?pageSize=1000`;
+const MODEL_LIST_TIMEOUT_MS = 10_000;
+const MODEL_LIST_TTL_MS = 10 * 60_000;
+const EXCLUDED_MODEL_PATTERN =
+  /(embedding|tts|image|imagen|veo|live|native-audio|audio-dialog|transcribe|computer-use|customtools|robotics|aqa|learnlm|deep-research)/i;
+let modelListCache = null;
+
+function isUltrafastCapableModel(model) {
+  const id = String(model?.name || "").replace(/^models\//, "");
+  if (!/^gemini-\d/.test(id)) return false;
+  if (EXCLUDED_MODEL_PATTERN.test(id)) return false;
+  const methods = model?.supportedGenerationMethods;
+  return Array.isArray(methods) && methods.includes("generateContent");
+}
+
+// "gemini-3.5-flash-lite" → [3, 5]; a model with no version sorts last.
+function modelVersion(id) {
+  const match = /^gemini-(\d+)(?:\.(\d+))?/.exec(id);
+  return match ? [Number(match[1]), Number(match[2] || 0)] : [-1, -1];
+}
+
+// Newest generation first; within one, stable before preview, then by name.
+function compareUltrafastModels(a, b) {
+  const [aMajor, aMinor] = modelVersion(a.id);
+  const [bMajor, bMinor] = modelVersion(b.id);
+  if (aMajor !== bMajor) return bMajor - aMajor;
+  if (aMinor !== bMinor) return bMinor - aMinor;
+  const aPreview = /preview|exp/i.test(a.id);
+  const bPreview = /preview|exp/i.test(b.id);
+  if (aPreview !== bPreview) return aPreview ? 1 : -1;
+  return a.id.localeCompare(b.id);
+}
+
+function parseUltrafastModels(payload) {
+  const seen = new Set();
+  const models = [];
+  for (const model of Array.isArray(payload?.models) ? payload.models : []) {
+    if (!isUltrafastCapableModel(model)) continue;
+    const id = model.name.replace(/^models\//, "");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, name: String(model.displayName || "").trim() || id });
+  }
+  // A pinned build ("gemini-2.0-flash-001") repeats its alias; keep the alias.
+  return models
+    .filter((m) => !(/-\d{3}$/.test(m.id) && seen.has(m.id.replace(/-\d{3}$/, ""))))
+    .sort(compareUltrafastModels);
+}
+
+/**
+ * Lists the Gemini models this key can use for Ultrafast. Never throws: a
+ * missing key, a refused key, a timeout or an odd answer returns
+ * `{ models: null, reason }`, and the picker keeps its built-in list.
+ */
+async function listGeminiUltrafastModels({ apiKey, now = Date.now() } = {}, fetchImpl) {
+  const key = apiKey?.trim();
+  if (!key) return { models: null, reason: "no-key" };
+  if (modelListCache && modelListCache.key === key && now - modelListCache.at < MODEL_LIST_TTL_MS) {
+    return { models: modelListCache.models, cached: true };
+  }
+  const doFetch = fetchImpl || ((url, init) => net.fetch(url, init));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
+  try {
+    const response = await doFetch(MODEL_LIST_URL, {
+      method: "GET",
+      headers: { Accept: "application/json", "x-goog-api-key": key },
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      await response.text().catch(() => "");
+      debugLogger.debug("Gemini model list failed", { status: response.status });
+      return { models: null, reason: "status", status: response.status };
+    }
+    const models = parseUltrafastModels(await response.json());
+    if (models.length === 0) return { models: null, reason: "empty" };
+    modelListCache = { key, at: now, models };
+    return { models };
+  } catch (error) {
+    debugLogger.debug("Gemini model list failed (non-fatal)", { error: error?.message });
+    return { models: null, reason: error?.name === "AbortError" ? "timeout" : "error" };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 module.exports = {
   runGeminiUltrafastDictation,
   prewarmGeminiUltrafast,
+  listGeminiUltrafastModels,
+  parseUltrafastModels,
   resetPrewarmForTests,
   DEFAULT_ULTRAFAST_MODEL,
   outputTokenBudget,

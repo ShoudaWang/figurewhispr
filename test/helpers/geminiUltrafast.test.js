@@ -177,3 +177,139 @@ test("the request timeout grows with the recording and is capped", () => {
   assert.equal(requestTimeoutMs(undefined), 80_000);
   assert.equal(requestTimeoutMs(600), 120_000);
 });
+
+const {
+  listGeminiUltrafastModels,
+  parseUltrafastModels,
+} = require("../../src/helpers/geminiUltrafast");
+
+const LIST = {
+  models: [
+    {
+      name: "models/gemini-3.5-flash-lite",
+      displayName: "Gemini 3.5 Flash-Lite",
+      supportedGenerationMethods: ["generateContent", "countTokens"],
+    },
+    {
+      name: "models/gemini-4-flash",
+      displayName: "Gemini 4 Flash",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-4-pro-preview",
+      displayName: "Gemini 4 Pro Preview",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-4-pro",
+      displayName: "Gemini 4 Pro",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-2.0-flash",
+      displayName: "Gemini 2.0 Flash",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-2.0-flash-001",
+      displayName: "Gemini 2.0 Flash 001",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-3.5-flash-preview-tts",
+      displayName: "TTS",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-3.5-transcribe-live",
+      displayName: "Live",
+      supportedGenerationMethods: ["bidiGenerateContent"],
+    },
+    {
+      name: "models/gemini-3.5-transcribe",
+      displayName: "Transcribe",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-3-flash-image",
+      displayName: "Image",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemini-embedding-002",
+      displayName: "Embedding",
+      supportedGenerationMethods: ["embedContent"],
+    },
+    {
+      name: "models/gemini-flash-latest",
+      displayName: "Latest",
+      supportedGenerationMethods: ["generateContent"],
+    },
+    {
+      name: "models/gemma-4-31b-it",
+      displayName: "Gemma",
+      supportedGenerationMethods: ["generateContent"],
+    },
+  ],
+};
+
+test("model list keeps general Gemini chat models, newest first, stable before preview", () => {
+  assert.deepEqual(
+    parseUltrafastModels(LIST).map((m) => m.id),
+    [
+      "gemini-4-flash",
+      "gemini-4-pro",
+      "gemini-4-pro-preview",
+      "gemini-3.5-flash-lite",
+      "gemini-2.0-flash",
+    ]
+  );
+  assert.equal(parseUltrafastModels(LIST)[0].name, "Gemini 4 Flash");
+  assert.deepEqual(parseUltrafastModels({}), []);
+});
+
+test("model list asks Google with the key and caches the answer per key", async () => {
+  resetPrewarmForTests();
+  const { fetchImpl, calls } = makeFetch(LIST);
+  const first = await listGeminiUltrafastModels({ apiKey: "k1", now: 1000 }, fetchImpl);
+  assert.equal(first.models[0].id, "gemini-4-flash");
+  assert.match(calls[0].url, /\/v1beta\/models\?pageSize=1000$/);
+  assert.equal(calls[0].init.headers["x-goog-api-key"], "k1");
+  assert.equal(calls[0].init.redirect, "error");
+
+  const again = await listGeminiUltrafastModels({ apiKey: "k1", now: 2000 }, fetchImpl);
+  assert.equal(again.cached, true);
+  assert.equal(calls.length, 1);
+
+  await listGeminiUltrafastModels({ apiKey: "k2", now: 2000 }, fetchImpl);
+  assert.equal(calls.length, 2, "a different key is asked again");
+  await listGeminiUltrafastModels({ apiKey: "k2", now: 2000 + 11 * 60_000 }, fetchImpl);
+  assert.equal(calls.length, 3, "the cache expires");
+});
+
+test("model list never throws: no key, refused key, network error and empty list fall back", async () => {
+  resetPrewarmForTests();
+  assert.deepEqual(await listGeminiUltrafastModels({ apiKey: " " }), {
+    models: null,
+    reason: "no-key",
+  });
+
+  const refused = makeFetch({ error: {} }, { ok: false, status: 400 });
+  const status = await listGeminiUltrafastModels({ apiKey: "bad" }, refused.fetchImpl);
+  assert.equal(status.models, null);
+  assert.equal(status.status, 400);
+
+  const failing = async () => {
+    throw new Error("offline");
+  };
+  assert.deepEqual(await listGeminiUltrafastModels({ apiKey: "k" }, failing), {
+    models: null,
+    reason: "error",
+  });
+
+  const empty = makeFetch({ models: [] });
+  assert.deepEqual(await listGeminiUltrafastModels({ apiKey: "k" }, empty.fetchImpl), {
+    models: null,
+    reason: "empty",
+  });
+});

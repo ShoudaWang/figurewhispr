@@ -43,6 +43,56 @@ export function getUltrafastPreviewOptions(registry = getRegistryData()) {
   return options;
 }
 
+// Gemini models newer than the app's catalog, offered while Google's own
+// list can't be read. Google's Gemini 4 line (all GA in November 2026, audio
+// input, generateContent); newest first. Google's live list replaces this.
+export const ULTRAFAST_FALLBACK_MODELS = [
+  { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+  { id: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+];
+
+/**
+ * The final text models to offer. With the list Google returned for the user's
+ * key (`liveModels`, newest first), that list is the offer: it is what the key
+ * can actually run, so a new Gemini appears without an app update. Without it
+ * (no key yet, offline, a refused key), the built-in catalog's Gemini chat
+ * models are the fallback, after the newer Geminis the catalog doesn't carry
+ * yet. Models the catalog knows keep its names; the saved model always stays
+ * listed, so the picker never shows an empty value.
+ *
+ * @param {{
+ *   liveModels?: Array<{ id: string, name?: string }> | null,
+ *   selected?: string,
+ *   registry?: any,
+ * }} [options]
+ * @returns {Array<{ id: string, name: string }>}
+ */
+export function getUltrafastModelOptions({
+  liveModels,
+  selected,
+  registry = getRegistryData(),
+} = {}) {
+  /** @type {Array<{ id: string, name: string }>} */
+  const catalog = ((registry?.cloudProviders ?? []).find((p) => p.id === "gemini")?.models ?? [])
+    .filter((m) => m.id.startsWith("gemini-"))
+    .map((m) => ({ id: m.id, name: m.name }));
+  const catalogNames = new Map(catalog.map((m) => [m.id, m.name]));
+  const fallback = [
+    ...ULTRAFAST_FALLBACK_MODELS.filter((m) => !catalogNames.has(m.id)),
+    ...catalog,
+  ];
+  const known = new Map(fallback.map((m) => [m.id, m.name]));
+  const options =
+    Array.isArray(liveModels) && liveModels.length
+      ? liveModels.map((m) => ({ id: m.id, name: catalogNames.get(m.id) || m.name || m.id }))
+      : fallback;
+  if (selected && !options.some((m) => m.id === selected)) {
+    options.unshift({ id: selected, name: known.get(selected) || selected });
+  }
+  return options;
+}
+
 /** The language codes in the Ultrafast language hint, in order, without repeats. */
 export function parseUltrafastLanguages(value) {
   if (typeof value !== "string") return [];

@@ -158,7 +158,11 @@ const { TINFOIL_REALTIME_MODEL } = require("./tinfoilRealtimeStreaming");
 const { getTinfoilChatModels } = require("./tinfoilCatalog");
 const { transcribeWithTinfoil } = require("./tinfoilTranscription");
 const { transcribeWithGemini } = require("./geminiTranscription");
-const { runGeminiUltrafastDictation, prewarmGeminiUltrafast } = require("./geminiUltrafast");
+const {
+  runGeminiUltrafastDictation,
+  prewarmGeminiUltrafast,
+  listGeminiUltrafastModels,
+} = require("./geminiUltrafast");
 const { registerGoogleAccountIpc } = require("./googleAccount");
 const AudioStorageManager = require("./audioStorage");
 const { SkillLibrary } = require("./skills/skillLibrary");
@@ -5633,6 +5637,13 @@ class IPCHandlers {
     // open by the time the audio is ready.
     ipcMain.handle("gemini-ultrafast-prewarm", async (event, { model } = {}) => {
       return prewarmGeminiUltrafast({ model, apiKey: this.environmentManager.getGeminiKey() });
+    });
+
+    // The Ultrafast model picker lists what the key can run, so new Gemini
+    // models appear without an app update. Answers `{ models: null }` on any
+    // failure, and the picker keeps its built-in list.
+    ipcMain.handle("gemini-ultrafast-list-models", async () => {
+      return listGeminiUltrafastModels({ apiKey: this.environmentManager.getGeminiKey() });
     });
 
     ipcMain.handle("get-custom-transcription-key", async () => {

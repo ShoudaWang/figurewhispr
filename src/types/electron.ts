@@ -2717,6 +2717,11 @@ declare global {
       geminiUltrafastPrewarm?: (data: {
         model?: string;
       }) => Promise<{ warmed: boolean; status?: number; reason?: string }>;
+      geminiUltrafastListModels?: () => Promise<{
+        models: Array<{ id: string; name: string }> | null;
+        reason?: string;
+        cached?: boolean;
+      }>;
       googleAccount?: GoogleAccountBridge;
       proxyGeminiTranscription?: (data: {
         audioBuffer: ArrayBuffer;

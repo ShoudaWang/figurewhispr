@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -24,6 +24,7 @@ import {
   ULTRAFAST_PREVIEW_DEFAULT,
   ULTRAFAST_PREVIEW_OFF,
   formatUltrafastLanguages,
+  getUltrafastModelOptions,
   getUltrafastPreviewOptions,
   parseUltrafastLanguages,
   parseUltrafastPreview,
@@ -112,9 +113,7 @@ function modelDisplayName(providerId: string, modelId: string): string {
   const registry = getRegistryData();
   const fromList = (list?: Array<{ id: string; models?: Array<{ id: string; name: string }> }>) =>
     list?.find((p) => p.id === providerId)?.models?.find((m) => m.id === modelId)?.name;
-  return (
-    fromList(registry.transcriptionProviders) || fromList(registry.cloudProviders) || modelId
-  );
+  return fromList(registry.transcriptionProviders) || fromList(registry.cloudProviders) || modelId;
 }
 
 /**
@@ -180,16 +179,38 @@ export default function GeminiUltrafastPanel({
     updateCleanupSettings,
   } = store;
 
-  // Multimodal Gemini chat models from the registry (Gemma and the dedicated
-  // transcribe models don't take a system prompt with audio).
-  const models = useMemo(() => {
-    const gemini = getRegistryData().cloudProviders.find((p) => p.id === "gemini");
-    const ids = (gemini?.models ?? [])
-      .map((m) => ({ id: m.id, name: m.name }))
-      .filter((m) => m.id.startsWith("gemini-"));
-    if (model && !ids.some((m) => m.id === model)) ids.unshift({ id: model, name: model });
-    return ids;
-  }, [model]);
+  // The models Google lists for this key, so new Geminis appear without an app
+  // update; the built-in catalog stands in until (or unless) that list arrives.
+  const [liveModels, setLiveModels] = useState<Array<{ id: string; name: string }> | null>(null);
+  const hasGeminiKey = Boolean(geminiApiKey?.trim());
+  useEffect(() => {
+    const listModels = window.electronAPI?.geminiUltrafastListModels;
+    if (!hasGeminiKey || !listModels) {
+      setLiveModels(null);
+      return;
+    }
+    let cancelled = false;
+    // The key reaches the main process through a debounced save, so a key just
+    // typed is read a moment later.
+    const timer = setTimeout(() => {
+      listModels()
+        .then((result) => {
+          if (!cancelled) setLiveModels(result?.models ?? null);
+        })
+        .catch(() => {
+          if (!cancelled) setLiveModels(null);
+        });
+    }, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [hasGeminiKey, geminiApiKey]);
+
+  const models = useMemo(
+    () => getUltrafastModelOptions({ liveModels, selected: model || DEFAULT_MODEL }),
+    [liveModels, model]
+  );
 
   const previewOptions = useMemo(() => getUltrafastPreviewOptions(), []);
   const previewValue = rawPreview || ULTRAFAST_PREVIEW_DEFAULT;

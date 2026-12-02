@@ -212,3 +212,67 @@ test("stripFillerWords turns a dictation of nothing but fillers into nothing", (
   assert.equal(stripFillerWords("Um, uh..."), "");
   assert.equal(stripFillerWords(""), "");
 });
+
+import { getUltrafastModelOptions } from "../../src/helpers/ultrafastTranscription.js";
+
+const registryWithGemini = {
+  cloudProviders: [
+    {
+      id: "gemini",
+      models: [
+        { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
+        { id: "gemini-4-argon", name: "Gemini 4 Argon" },
+        { id: "gemma-4-31b-it", name: "Gemma 4" },
+      ],
+    },
+  ],
+};
+
+test("Ultrafast model options: Google's list wins, with the catalog's names", () => {
+  const options = getUltrafastModelOptions({
+    liveModels: [
+      { id: "gemini-4-flash", name: "Gemini 4 Flash" },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite" },
+    ],
+    selected: "gemini-3.5-flash-lite",
+    registry: registryWithGemini,
+  });
+  assert.deepEqual(options, [
+    { id: "gemini-4-flash", name: "Gemini 4 Flash" },
+    { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
+  ]);
+});
+
+test("Ultrafast model options fall back to Gemini 4, then the catalog's Gemini chat models", () => {
+  for (const liveModels of [null, []]) {
+    assert.deepEqual(
+      getUltrafastModelOptions({
+        liveModels,
+        selected: "gemini-4-argon",
+        registry: registryWithGemini,
+      }).map((m) => m.id),
+      [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+        "gemini-4-argon",
+      ]
+    );
+  }
+  const saved = getUltrafastModelOptions({
+    liveModels: [{ id: "gemini-3.5-flash-lite", name: "x" }],
+    selected: "gemini-4-neon",
+    registry: registryWithGemini,
+  });
+  assert.deepEqual(saved[0], { id: "gemini-4-neon", name: "Gemini 4 Neon" });
+});
+
+test("Ultrafast model options keep a saved model neither list has", () => {
+  const options = getUltrafastModelOptions({
+    liveModels: [{ id: "gemini-4-flash", name: "Gemini 4 Flash" }],
+    selected: "gemini-4-argon",
+    registry: registryWithGemini,
+  });
+  assert.deepEqual(options[0], { id: "gemini-4-argon", name: "Gemini 4 Argon" });
+});
