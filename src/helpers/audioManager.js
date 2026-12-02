@@ -511,7 +511,8 @@ const STREAMING_FINAL_CEILING_MS = 2000;
 // buffer only ~3 s of audio before the socket opens, so a slower one would
 // already have lost words.
 const STREAMING_START_TIMEOUT_MS = 5000;
-// A stop pressed while the stream still connects waits at most this long.
+// A stop pressed while the stream still connects waits at most this long
+// (not at all with Ultrafast, whose text comes from the recording).
 const STREAMING_START_STOP_GRACE_MS = 1500;
 const STREAMING_FINALIZE_TIMEOUT_MS = 10000;
 const STREAMING_STOP_TIMEOUT_MS = 5000;
@@ -1358,7 +1359,16 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         );
       };
       this._streamingStartStopNudge = () => {
-        deadline = Math.min(deadline, performance.now() + STREAMING_START_STOP_GRACE_MS);
+        // Ultrafast's text comes from the recording itself, so after a stop
+        // nothing is worth waiting for: the stream would only feed a preview
+        // that is already over.
+        const grace = this.shouldUseGeminiUltrafast(
+          getSettings(),
+          getManagedTranscriptionResolution()
+        )
+          ? 0
+          : STREAMING_START_STOP_GRACE_MS;
+        deadline = Math.min(deadline, performance.now() + grace);
         arm();
       };
       if (this.stopRequestedDuringStreamingStart) this._streamingStartStopNudge();

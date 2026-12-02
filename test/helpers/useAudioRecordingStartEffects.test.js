@@ -69,6 +69,7 @@ export default class FakeAudioManager {
     });
   }
   stopStreamingRecording() {
+    globalThis.__startEvents.push("manager-stop");
     this.report({ isRecording: false, isProcessing: false, isStreaming: false });
     return Promise.resolve(true);
   }
@@ -78,6 +79,9 @@ export default class FakeAudioManager {
   }
   // As the real one with no batch recording to stop.
   cancelRecording() {
+    return false;
+  }
+  stopRecording() {
     return false;
   }
 }
@@ -324,17 +328,19 @@ test("recording state outside a start, such as mic recovery, changes nothing", a
   assert.deepEqual(globalThis.__startEvents, ["unregister", "resume"]);
 });
 
+// Every live stream keeps its recording when the connect fails, so each acts
+// with the pill like managed Orukeet.
 for (const [name, route] of [
   ["another streaming provider", { streaming: true, provider: "deepgram", mode: "openwhispr" }],
+  ["Gemini Live with the user's own key", { streaming: true, provider: "gemini", mode: "byok" }],
   ["Orukeet with the user's own key", { streaming: true, provider: "orukeet", mode: "byok" }],
-  ["batch recording", { streaming: false, provider: "deepgram", mode: "openwhispr" }],
 ]) {
-  test(`${name} keeps acting when the start resolves`, async (t) => {
+  test(`${name} acts when recording begins, not when the connect finishes`, async (t) => {
     const hook = await mountHook(t, route);
     let activeManager;
     globalThis.__startOnStart = (manager) => {
       activeManager = manager;
-      manager.report({ ...RECORDING, isStreaming: route.streaming });
+      manager.report(RECORDING);
     };
 
     let started;
@@ -343,15 +349,73 @@ for (const [name, route] of [
       await new Promise((resolve) => setImmediate(resolve));
     });
     await settle();
-    assert.deepEqual(globalThis.__startEvents, [], "must still wait for the start");
+    assert.deepEqual(globalThis.__startEvents, STARTED, "must not wait for the connect");
 
     await React.act(async () => {
       activeManager.finishStart(true);
       await started;
     });
-    assert.deepEqual(globalThis.__startEvents, STARTED);
+    assert.deepEqual(globalThis.__startEvents, STARTED, "must act once");
   });
 }
+
+test("batch recording keeps acting when the start resolves", async (t) => {
+  const hook = await mountHook(t, { streaming: false, provider: "deepgram", mode: "openwhispr" });
+  let activeManager;
+  globalThis.__startOnStart = (manager) => {
+    activeManager = manager;
+    manager.report({ ...RECORDING, isStreaming: false });
+  };
+
+  let started;
+  await React.act(async () => {
+    started = hook.api.startRecording();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  await settle();
+  assert.deepEqual(globalThis.__startEvents, [], "must still wait for the start");
+
+  await React.act(async () => {
+    activeManager.finishStart(true);
+    await started;
+  });
+  assert.deepEqual(globalThis.__startEvents, STARTED);
+});
+
+test("a stop during a slow connect reaches the manager at once and cues once", async (t) => {
+  const hook = await mountHook(t, { streaming: true, provider: "gemini", mode: "byok" });
+  let activeManager;
+  globalThis.__startOnStart = (manager) => {
+    activeManager = manager;
+    manager.report({ ...RECORDING, isStreamingStartInProgress: true });
+  };
+
+  let started;
+  await React.act(async () => {
+    started = hook.api.startRecording();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  await settle();
+  await React.act(async () => {
+    await hook.api.stopRecording();
+  });
+  await settle();
+  // The connect has not finished, yet the manager already has the stop.
+  assert.equal(globalThis.__startEvents.includes("manager-stop"), true);
+
+  await React.act(async () => {
+    activeManager.finishStart(true);
+    await started;
+  });
+  await settle();
+  const events = globalThis.__startEvents;
+  assert.deepEqual(events.slice(0, 3), STARTED);
+  assert.equal(events.filter((event) => event === "stop").length, 1);
+  const afterStop = events.slice(events.indexOf("manager-stop"));
+  assert.equal(afterStop.includes("resume"), true, "media resumes");
+  assert.equal(afterStop.includes("register"), false, "Escape is not held again");
+  assert.equal(afterStop.includes("pause"), false);
+});
 
 test("a manager rebuilt mid-recording releases Escape and media, and the next start acts again", async (t) => {
   const hook = await mountHook(t);

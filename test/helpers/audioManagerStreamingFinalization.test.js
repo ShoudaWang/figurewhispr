@@ -1445,6 +1445,47 @@ test("a stop pressed while the stream hangs connecting fails over within the gra
   assert.equal(closes, closesBefore + 1);
 });
 
+test("with Ultrafast, a stop during a hanging connect sends the recording at once", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  let connect;
+  const provider = liveStreamProvider({
+    start: () =>
+      new Promise((resolve) => {
+        connect = () => resolve({ success: true });
+      }),
+  });
+  const { manager, errors, batches, completions } = createByokStartingManager(
+    AudioManager,
+    "gemini",
+    provider
+  );
+  const sent = [];
+  manager.shouldUseGeminiUltrafast = () => true;
+  manager.processWithGeminiUltrafast = async (blob) => {
+    sent.push(await blob.text());
+    return {
+      text: "Polished dictation.",
+      model: "gemini-3.5-flash-lite",
+      source: "gemini-ultrafast",
+    };
+  };
+
+  const starting = manager.startStreamingRecording();
+  while (!connect) await new Promise((resolve) => setImmediate(resolve));
+  const stoppedAt = Date.now();
+  await manager.stopStreamingRecording();
+  await starting;
+  while (manager._streamingStopPromise) await manager._streamingStopPromise;
+
+  assert.ok(Date.now() - stoppedAt < 1000, "nothing waits for the live stream");
+  assert.deepEqual(sent, ["opening words"]);
+  assert.deepEqual(batches, []);
+  assert.equal(completions.at(-1)?.text, "Polished dictation.");
+  assert.deepEqual(errors, []);
+  connect();
+});
+
 test("a failed-over upload error is reported and kept for retry, not shown as silence", async (t) => {
   const AudioManager = await loadManagerClass(t);
   useManagedOrukeetSettings();

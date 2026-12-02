@@ -14,7 +14,6 @@ import {
   dismissPastePermissionNotice,
 } from "../utils/permissions";
 import { needsSttConfigBeforeStart } from "../helpers/sttConfigPolicy";
-import { isManagedOrukeetStream } from "../helpers/transcriptionFallback";
 import {
   isAgentAllowed,
   isLocalChoiceRefusal,
@@ -78,6 +77,7 @@ export const useAudioRecording = (toast, options = {}) => {
   const stopRequestedDuringStartRef = useRef(false);
   const startEffectsOnReportRef = useRef(false);
   const startCuePendingRef = useRef(false);
+  const stopForwardedDuringStartRef = useRef(false);
   const pushForceStoppedRef = useRef(false);
   const stopLockRef = useRef(false);
   const preparationGenerationRef = useRef(0);
@@ -305,14 +305,8 @@ export const useAudioRecording = (toast, options = {}) => {
         if (!current()) return false;
 
         const usesStreaming = manager.shouldUseStreaming();
-        const managedOrukeet =
-          usesStreaming &&
-          isManagedOrukeetStream({
-            providerName: manager.getStreamingProviderName?.(),
-            cloudTranscriptionMode: getSettings().cloudTranscriptionMode,
-          });
-        startEffectsOnReportRef.current = managedOrukeet;
-        startCuePendingRef.current = managedOrukeet;
+        startEffectsOnReportRef.current = usesStreaming;
+        startCuePendingRef.current = usesStreaming;
         const didStart = usesStreaming
           ? await manager.startStreamingRecording()
           : await manager.startRecording();
@@ -336,11 +330,14 @@ export const useAudioRecording = (toast, options = {}) => {
         if (didStart && stopRequestedDuringStartRef.current) {
           window.electronAPI?.unregisterCancelHotkey?.();
           // Cue semantics mirror performStopRecording: unconditional for
-          // streaming, gated on the stop landing for batch.
+          // streaming, gated on the stop landing for batch. A stop already
+          // handed to the streaming start played its cue then; a batch
+          // fallback that start fell into still needs stopping here.
+          const cued = stopForwardedDuringStartRef.current;
           if (audioManagerRef.current.getState().isStreaming) {
-            void playStopCue();
+            if (!cued) void playStopCue();
             await audioManagerRef.current.stopStreamingRecording();
-          } else if (audioManagerRef.current.stopRecording()) {
+          } else if (audioManagerRef.current.stopRecording() && !cued) {
             void playStopCue();
           }
           return didStart;
@@ -370,6 +367,7 @@ export const useAudioRecording = (toast, options = {}) => {
         // no state change will ever arrive.
         if (stopRequestedDuringStartRef.current && !recordingStarted) setIsStopping(false);
         stopRequestedDuringStartRef.current = false;
+        stopForwardedDuringStartRef.current = false;
         if (!recordingStarted) {
           setIsPreparing(false);
           setIsAssistantVoice(false);
@@ -386,6 +384,15 @@ export const useAudioRecording = (toast, options = {}) => {
       stopRequestedDuringStartRef.current = true;
       setIsPreparing(false);
       setIsStopping(true);
+      // A streaming start stays pending while its live stream connects, which
+      // can take seconds on the first dictation. The manager stops waiting for
+      // the stream once it knows; the start's return then ends the recording.
+      const manager = audioManagerRef.current;
+      if (manager?.getState().isStreamingStartInProgress && !stopForwardedDuringStartRef.current) {
+        stopForwardedDuringStartRef.current = true;
+        void playStopCue();
+        void manager.stopStreamingRecording().catch(() => {});
+      }
       return true;
     }
     if (stopLockRef.current) return false;
@@ -604,10 +611,11 @@ export const useAudioRecording = (toast, options = {}) => {
                 ? "preparing"
                 : "idle"
         );
-        // Managed Orukeet acts with the pill, not when the start resolves: its start
-        // stays pending on a cold connect for seconds while audio already buffers.
-        // A fallback to batch reports recording again after its not-recording report
-        // released these, so only the cue is once per start.
+        // A live stream acts with the pill, not when the start resolves: its start
+        // stays pending on a cold connect for seconds while the recording already
+        // runs, and a connect that fails keeps that recording. A fallback to batch
+        // reports recording again after its not-recording report released these,
+        // so only the cue is once per start.
         if (
           isRecording &&
           !wasRecordingRef.current &&
