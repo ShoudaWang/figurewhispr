@@ -62,6 +62,7 @@
       "show": "Mostrar painel de ditado",
       "hide": "Ocultar painel de ditado"
     },
+    "moveDictationHere": "Mover painel de ditado para esta tela",
     "openControlPanel": "Abrir painel de controle",
     "hideControlPanel": "Ocultar painel de controle",
     "quit": "Sair do FigureWhispr",

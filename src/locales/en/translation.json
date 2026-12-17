@@ -62,6 +62,7 @@
       "show": "Show Dictation Panel",
       "hide": "Hide Dictation Panel"
     },
+    "moveDictationHere": "Move Dictation Panel to This Screen",
     "openControlPanel": "Open Control Panel",
     "hideControlPanel": "Hide Control Panel",
     "quit": "Quit FigureWhispr",

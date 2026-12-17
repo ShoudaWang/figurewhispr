@@ -207,6 +207,51 @@ test("a pill the user dragged keeps its spot when work areas change", async () =
   assert.equal(window.setBoundsCalls, 0);
 });
 
+test("the tray brings a stranded, dragged pill back to the cursor's screen and shows it", async () => {
+  plasmaAnswered = true;
+  // Dragged onto a monitor that was since unplugged: off every display.
+  const stranded = { x: 6000, y: 500, ...PILL };
+  const { manager, window } = makeManager(stranded);
+  manager._onboardingActive = false;
+  let shown = 0;
+  let raised = 0;
+  Object.assign(window, {
+    isMinimized: () => false,
+    isVisible: () => true,
+    showInactive: () => (shown += 1),
+  });
+  manager.enforceMainWindowOnTop = () => (raised += 1);
+  manager._mainWindowPlacementCoordinator.markManuallyPositioned();
+  cursor = { x: 900, y: 1070 };
+
+  assert.equal(manager.bringDictationPanelToCursorDisplay(), true);
+  await manager._mainWindowResizeQueue;
+
+  assert.deepEqual(window.bounds, anchoredOn(PLASMA_WORK_AREAS[33]));
+  assert.equal(raised, 1);
+  assert.equal(shown, 0, "a pill that counts as shown isn't shown again");
+  assert.equal(
+    manager._mainWindowPlacementCoordinator.hasManualPosition(),
+    false,
+    "placement is the app's again, so later shows follow the active screen"
+  );
+
+  // A hidden pill is shown as well.
+  window.isVisible = () => false;
+  manager.bringDictationPanelToCursorDisplay();
+  await manager._mainWindowResizeQueue;
+  assert.equal(shown, 1);
+});
+
+test("the tray leaves the pill alone during onboarding", async () => {
+  const placed = { x: 6000, y: 500, ...PILL };
+  const { manager, window } = makeManager(placed);
+  manager._onboardingActive = true;
+  assert.equal(manager.bringDictationPanelToCursorDisplay(), false);
+  await manager._mainWindowResizeQueue;
+  assert.deepEqual(window.bounds, placed);
+});
+
 test("dragging stops at the monitor's own panel, not at the root work area", () => {
   plasmaAnswered = true;
   const drag = new DragManager();

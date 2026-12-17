@@ -62,6 +62,7 @@
       "show": "Mostra pannello dettatura",
       "hide": "Nascondi pannello dettatura"
     },
+    "moveDictationHere": "Sposta il pannello dettatura su questo schermo",
     "openControlPanel": "Apri pannello di controllo",
     "hideControlPanel": "Nascondi pannello di controllo",
     "quit": "Esci da FigureWhispr",

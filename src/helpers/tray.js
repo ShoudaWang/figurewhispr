@@ -305,6 +305,14 @@ class TrayManager {
         },
       },
       {
+        // A monitor change can leave the pill off every screen while it still
+        // counts as shown, so Show/Hide alone can't bring it back.
+        label: i18nMain.t("tray.moveDictationHere"),
+        click: () => {
+          if (this.windowManager?.bringDictationPanelToCursorDisplay?.()) this.updateTrayMenu();
+        },
+      },
+      {
         label: this.isControlPanelVisible()
           ? i18nMain.t("tray.hideControlPanel")
           : i18nMain.t("tray.openControlPanel"),

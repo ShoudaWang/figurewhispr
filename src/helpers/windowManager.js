@@ -1675,6 +1675,41 @@ class WindowManager {
     });
   }
 
+  // Tray "Move dictation panel to this screen". Plugging in, removing or
+  // rearranging a monitor can strand the pill off every screen, and a pill the
+  // user dragged never moves on its own. This puts it back at its anchor on the
+  // display the cursor is on (the one whose tray the user just clicked), shows
+  // it, and hands placement back to the app.
+  bringDictationPanelToCursorDisplay() {
+    if (this._onboardingActive || !this.mainWindow || this.mainWindow.isDestroyed()) return false;
+    if (this.dragManager.isDragActive()) return false;
+    this._mainWindowPlacementCoordinator.resetManualPosition();
+    void plasmaWorkAreas.refresh();
+    const display = plasmaWorkAreas.resolve(
+      screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    );
+    void this._enqueueMainWindowMutation(() => {
+      if (!this.mainWindow || this.mainWindow.isDestroyed() || this.dragManager.isDragActive()) {
+        return;
+      }
+      const { width, height } = this.mainWindow.getBounds();
+      const newPos = WindowPositionUtil.getMainWindowPosition(
+        display,
+        { width, height },
+        this._panelStartPosition
+      );
+      debugLogger.debug(
+        "[WindowManager] Moving dictation panel to the cursor's display from the tray",
+        { to: newPos, displayId: display.id },
+        "window"
+      );
+      this._moveMainWindowTo(newPos);
+      this.enforceMainWindowOnTop();
+    });
+    this.showDictationPanel();
+    return true;
+  }
+
   showDictationPanel(options = {}) {
     if (this._onboardingActive) return;
     const { focus = false, reposition = false, targetPidPromise } = options;

@@ -62,6 +62,7 @@
       "show": "Afficher le panneau de dictée",
       "hide": "Masquer le panneau de dictée"
     },
+    "moveDictationHere": "Déplacer le panneau de dictée sur cet écran",
     "openControlPanel": "Ouvrir le panneau de contrôle",
     "hideControlPanel": "Masquer le panneau de contrôle",
     "quit": "Quitter FigureWhispr",

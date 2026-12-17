@@ -5559,6 +5559,7 @@
       "show": "إظهار لوحة الإملاء",
       "hide": "إخفاء لوحة الإملاء"
     },
+    "moveDictationHere": "نقل لوحة الإملاء إلى هذه الشاشة",
     "openControlPanel": "فتح لوحة التحكم",
     "hideControlPanel": "إخفاء لوحة التحكم",
     "quit": "إنهاء FigureWhispr",

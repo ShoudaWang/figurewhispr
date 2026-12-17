@@ -62,6 +62,7 @@
       "show": "Diktierfeld anzeigen",
       "hide": "Diktierfeld ausblenden"
     },
+    "moveDictationHere": "Diktierfeld auf diesen Bildschirm holen",
     "openControlPanel": "Kontrollzentrum öffnen",
     "hideControlPanel": "Kontrollzentrum ausblenden",
     "quit": "FigureWhispr beenden",

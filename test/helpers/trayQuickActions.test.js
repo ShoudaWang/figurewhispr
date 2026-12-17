@@ -23,9 +23,28 @@ function createTrayManager(calls, { dictating = false, meetingRefusal = null } =
     openAgentWindow: () => calls.push("assistant"),
     startManualMeeting: () => calls.push("meeting"),
     getMeetingRecordingRefusal: () => meetingRefusal,
+    bringDictationPanelToCursorDisplay: () => {
+      calls.push("move-here");
+      return true;
+    },
   };
   return trayManager;
 }
+
+test("the tray offers to bring the dictation panel to the current screen", () => {
+  const calls = [];
+  const trayManager = createTrayManager(calls);
+  let menuUpdates = 0;
+  trayManager.updateTrayMenu = () => (menuUpdates += 1);
+  const item = trayManager
+    .buildContextMenuTemplate()
+    .find((entry) => entry.label === "tray.moveDictationHere");
+
+  assert.ok(item);
+  item.click();
+  assert.deepEqual(calls, ["move-here"]);
+  assert.equal(menuUpdates, 1, "the Show/Hide label follows the now-shown panel");
+});
 
 test("the tray menu leads with the dictation pill's quick actions", () => {
   const calls = [];

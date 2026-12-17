@@ -62,6 +62,7 @@
       "show": "ディクテーションパネルを表示",
       "hide": "ディクテーションパネルを非表示"
     },
+    "moveDictationHere": "ディクテーションパネルをこの画面に移動",
     "openControlPanel": "コントロールパネルを開く",
     "hideControlPanel": "コントロールパネルを非表示",
     "quit": "FigureWhispr を終了",
