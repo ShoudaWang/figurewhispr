@@ -63,6 +63,11 @@
       "hide": "ディクテーションパネルを非表示"
     },
     "moveDictationHere": "ディクテーションパネルをこの画面に移動",
+    "status": {
+      "listening": "聞き取り中",
+      "processing": "処理中",
+      "meeting": "会議を録音中"
+    },
     "openControlPanel": "コントロールパネルを開く",
     "hideControlPanel": "コントロールパネルを非表示",
     "quit": "FigureWhispr を終了",

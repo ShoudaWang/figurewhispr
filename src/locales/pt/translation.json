@@ -63,6 +63,11 @@
       "hide": "Ocultar painel de ditado"
     },
     "moveDictationHere": "Mover painel de ditado para esta tela",
+    "status": {
+      "listening": "Ouvindo",
+      "processing": "Processando",
+      "meeting": "Gravando reunião"
+    },
     "openControlPanel": "Abrir painel de controle",
     "hideControlPanel": "Ocultar painel de controle",
     "quit": "Sair do FigureWhispr",

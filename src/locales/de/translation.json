@@ -63,6 +63,11 @@
       "hide": "Diktierfeld ausblenden"
     },
     "moveDictationHere": "Diktierfeld auf diesen Bildschirm holen",
+    "status": {
+      "listening": "Hört zu",
+      "processing": "Wird verarbeitet",
+      "meeting": "Besprechung wird aufgezeichnet"
+    },
     "openControlPanel": "Kontrollzentrum öffnen",
     "hideControlPanel": "Kontrollzentrum ausblenden",
     "quit": "FigureWhispr beenden",

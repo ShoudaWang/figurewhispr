@@ -63,6 +63,11 @@
       "hide": "Nascondi pannello dettatura"
     },
     "moveDictationHere": "Sposta il pannello dettatura su questo schermo",
+    "status": {
+      "listening": "In ascolto",
+      "processing": "Elaborazione",
+      "meeting": "Registrazione riunione"
+    },
     "openControlPanel": "Apri pannello di controllo",
     "hideControlPanel": "Nascondi pannello di controllo",
     "quit": "Esci da FigureWhispr",

@@ -63,6 +63,11 @@
       "hide": "隱藏語音輸入面板"
     },
     "moveDictationHere": "將語音輸入面板移到此螢幕",
+    "status": {
+      "listening": "正在聆聽",
+      "processing": "正在處理",
+      "meeting": "正在錄製會議"
+    },
     "openControlPanel": "開啟控制面板",
     "hideControlPanel": "隱藏控制面板",
     "quit": "結束 FigureWhispr",

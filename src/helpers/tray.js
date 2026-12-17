@@ -4,6 +4,21 @@ const fs = require("fs");
 const debugLogger = require("./debugLogger");
 const { i18nMain } = require("./i18nMain");
 const { windowsTrayIdentity } = require("../../package.json");
+const {
+  TRAY_STATUS,
+  TRAY_STATUS_COLORS,
+  resolveTrayStatus,
+  drawStatusBadge,
+} = require("./trayStatusIcon");
+
+// Badged icons are drawn at this size and scaled down by the OS.
+const STATUS_ICON_SIZE = 32;
+// macOS draws template icons in one color, so the status rides beside the icon.
+const MACOS_STATUS_TITLES = Object.freeze({
+  [TRAY_STATUS.LISTENING]: "🔴",
+  [TRAY_STATUS.PROCESSING]: "🟠",
+  [TRAY_STATUS.MEETING]: "🟣",
+});
 
 // Permanent identity for signed production Windows builds; keep across releases.
 // Windows binds an unsigned executable's GUID to its path, so only builds from the
@@ -23,6 +38,10 @@ class TrayManager {
     this.controlPanelWindow = null;
     this.windowManager = null;
     this.attachedControlPanels = new WeakSet();
+    this.baseIcon = null;
+    this.statusIcons = new Map();
+    // A new tray is created with the plain icon.
+    this.shownStatus = TRAY_STATUS.IDLE;
   }
 
   setWindows(mainWindow, controlPanelWindow) {
@@ -136,6 +155,7 @@ class TrayManager {
         debugLogger.error("Failed to load tray icon", undefined, "tray");
         return;
       }
+      this.baseIcon = trayIcon;
 
       if (process.platform === "darwin") {
         // The position key is an undocumented AppKit default, so placement is best
@@ -335,8 +355,55 @@ class TrayManager {
     if (!this.tray) return;
 
     const contextMenu = Menu.buildFromTemplate(this.buildContextMenuTemplate());
-    this.tray.setToolTip(i18nMain.t("tray.tooltip"));
     this.tray.setContextMenu(contextMenu);
+    this.updateTrayStatus();
+  }
+
+  getTrayStatus() {
+    return this.windowManager?.getTrayStatus?.() ?? resolveTrayStatus();
+  }
+
+  // The icon and tooltip say whether the app is listening, processing or
+  // recording a meeting, so the state shows even with the pill hidden.
+  updateTrayStatus() {
+    if (!this.tray) return;
+    const status = this.getTrayStatus();
+    const tooltip =
+      status === TRAY_STATUS.IDLE
+        ? i18nMain.t("tray.tooltip")
+        : `${i18nMain.t("tray.tooltip")} (${i18nMain.t(`tray.status.${status}`)})`;
+    this.tray.setToolTip(tooltip);
+    if (status === this.shownStatus) return;
+    this.shownStatus = status;
+
+    if (process.platform === "darwin") {
+      this.tray.setTitle(MACOS_STATUS_TITLES[status] ?? "");
+      return;
+    }
+    const image = this.getStatusIcon(status);
+    if (image) this.tray.setImage(image);
+  }
+
+  getStatusIcon(status) {
+    if (!this.baseIcon) return null;
+    if (status === TRAY_STATUS.IDLE) return this.baseIcon;
+    if (this.statusIcons.has(status)) return this.statusIcons.get(status);
+    let icon = null;
+    try {
+      const size = STATUS_ICON_SIZE;
+      const base = this.baseIcon.resize({ width: size, height: size, quality: "best" });
+      const bitmap = drawStatusBadge(base.toBitmap(), size, TRAY_STATUS_COLORS[status]);
+      icon = nativeImage.createFromBitmap(bitmap, { width: size, height: size });
+    } catch (error) {
+      debugLogger.warn(
+        "Could not draw tray status icon",
+        { status, error: error?.message },
+        "tray"
+      );
+    }
+    // A failed draw keeps the plain icon; the tooltip still says the status.
+    this.statusIcons.set(status, icon ?? this.baseIcon);
+    return this.statusIcons.get(status);
   }
 
   setupTrayEventHandlers() {

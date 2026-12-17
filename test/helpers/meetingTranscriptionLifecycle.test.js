@@ -243,3 +243,52 @@ test("a replacement start waits for a deferred accepted stop to finish", async (
   assert.deepEqual(stops, ["meeting-1"]);
   assert.equal(activeCaptureSessionId, "meeting-2");
 });
+
+test("the lifecycle reports when a meeting is being captured", async () => {
+  const changes = [];
+  const lifecycle = createMeetingTranscriptionLifecycle({
+    start: async ({ sessionId }) => ({ success: sessionId !== "refused" }),
+    stop: async () => ({ success: true }),
+    onActiveChange: (active) => changes.push(active),
+  });
+
+  await lifecycle.startSession({
+    sessionId: "meeting-1",
+    ownerWebContents: createOwnerWebContents(),
+    options: {},
+  });
+  assert.deepEqual(changes, [true]);
+
+  // Stopping reads as not capturing at once, before the stop finishes.
+  const stopped = lifecycle.stopSession("meeting-1");
+  assert.deepEqual(changes, [true, false]);
+  await stopped;
+  assert.deepEqual(changes, [true, false]);
+
+  await lifecycle.startSession({
+    sessionId: "refused",
+    ownerWebContents: createOwnerWebContents(),
+    options: {},
+  });
+  assert.deepEqual(changes, [true, false], "a refused start never reads as capturing");
+});
+
+test("a listener that throws doesn't break the meeting lifecycle", async () => {
+  const errors = [];
+  const lifecycle = createMeetingTranscriptionLifecycle({
+    start: async () => ({ success: true }),
+    stop: async () => ({ success: true }),
+    onActiveChange: () => {
+      throw new Error("tray gone");
+    },
+    onError: (error) => errors.push(error.message),
+  });
+  const result = await lifecycle.startSession({
+    sessionId: "meeting-1",
+    ownerWebContents: createOwnerWebContents(),
+    options: {},
+  });
+  assert.equal(result.success, true);
+  assert.deepEqual(errors, ["tray gone"]);
+  assert.deepEqual(await lifecycle.stopSession("meeting-1"), { success: true });
+});

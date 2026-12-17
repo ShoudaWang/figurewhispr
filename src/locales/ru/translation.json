@@ -63,6 +63,11 @@
       "hide": "Скрыть панель диктовки"
     },
     "moveDictationHere": "Переместить панель диктовки на этот экран",
+    "status": {
+      "listening": "Слушает",
+      "processing": "Обработка",
+      "meeting": "Запись встречи"
+    },
     "openControlPanel": "Открыть панель управления",
     "hideControlPanel": "Скрыть панель управления",
     "quit": "Закрыть FigureWhispr",

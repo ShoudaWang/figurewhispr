@@ -63,6 +63,11 @@
       "hide": "隐藏听写面板"
     },
     "moveDictationHere": "将听写面板移到此屏幕",
+    "status": {
+      "listening": "正在聆听",
+      "processing": "正在处理",
+      "meeting": "正在录制会议"
+    },
     "openControlPanel": "打开控制面板",
     "hideControlPanel": "隐藏控制面板",
     "quit": "退出 FigureWhispr",

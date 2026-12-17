@@ -40,6 +40,7 @@ async function createTrayOn(platform, { channel = "production", metadata = {} } 
     "./debugLogger": { error: (...args) => calls.push(["error", ...args]) },
     "./dockManager": {},
     "./i18nMain": { i18nMain: { t: (key) => key } },
+    "./trayStatusIcon": require("../../src/helpers/trayStatusIcon"),
   };
   const loadedModule = { exports: {} };
   vm.runInNewContext(

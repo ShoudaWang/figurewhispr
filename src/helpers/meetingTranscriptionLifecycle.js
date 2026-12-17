@@ -1,6 +1,25 @@
-function createMeetingTranscriptionLifecycle({ start, stop, onError = () => {} }) {
+// `onActiveChange(active)` hears whether a meeting is being captured: true once
+// a start succeeds, false when the last capture is stopping or gone.
+function createMeetingTranscriptionLifecycle({
+  start,
+  stop,
+  onError = () => {},
+  onActiveChange = () => {},
+}) {
   let operationTail = Promise.resolve();
   const sessions = new Map();
+  let reportedActive = false;
+
+  const reportActive = () => {
+    const active = [...sessions.values()].some((session) => session.state === "active");
+    if (active === reportedActive) return;
+    reportedActive = active;
+    try {
+      onActiveChange(active);
+    } catch (error) {
+      onError(error, null);
+    }
+  };
 
   const enqueue = (operation) => {
     const pending = operationTail.then(operation, operation);
@@ -29,6 +48,7 @@ function createMeetingTranscriptionLifecycle({ start, stop, onError = () => {} }
     if (sessions.get(session.sessionId) === session) {
       sessions.delete(session.sessionId);
     }
+    reportActive();
   };
 
   const resolveSession = (expectedSessionId) => {
@@ -45,6 +65,7 @@ function createMeetingTranscriptionLifecycle({ start, stop, onError = () => {} }
 
     session.stopRequested = true;
     session.state = "stopping";
+    reportActive();
     session.stopPromise = enqueue(async () => {
       try {
         if (!session.startSucceeded) return { success: true };
@@ -102,6 +123,7 @@ function createMeetingTranscriptionLifecycle({ start, stop, onError = () => {} }
           removeSession(session);
         } else if (!session.stopRequested) {
           session.state = "active";
+          reportActive();
         }
         return result;
       } catch (error) {

@@ -2,9 +2,18 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
 
+const createdBitmaps = [];
+const fakeNativeImage = {
+  createFromBitmap: (bitmap, { width, height }) => {
+    createdBitmaps.push({ bitmap, width, height });
+    return { kind: "badged", bitmap };
+  },
+};
+
 const originalLoad = Module._load;
 Module._load = function loadTrayWithStubs(request, parent, isMain) {
-  if (request === "electron") return { Tray: class {}, Menu: {}, nativeImage: {}, app: {} };
+  if (request === "electron")
+    return { Tray: class {}, Menu: {}, nativeImage: fakeNativeImage, app: {} };
   if (request === "./debugLogger") return { info: () => undefined, debug: () => undefined };
   if (request === "./dockManager") return {};
   if (request === "./i18nMain") return { i18nMain: { t: (key) => key } };
@@ -84,4 +93,53 @@ test("the tray's meeting item is disabled while the org refuses meeting recordin
   assert.equal(meetingItem(null).enabled, true);
   assert.equal(meetingItem({ code: "POLICY_MEETING_RECORDING_DISABLED" }).enabled, false);
   assert.equal(meetingItem({ code: "POLICY_UNRESOLVABLE" }).enabled, false);
+});
+
+test("the tray icon and tooltip follow the app's status", () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const trayManager = createTrayManager([]);
+    let status = "idle";
+    trayManager.windowManager.getTrayStatus = () => status;
+    const images = [];
+    const tooltips = [];
+    trayManager.tray = {
+      setImage: (image) => images.push(image),
+      setToolTip: (text) => tooltips.push(text),
+    };
+    const base = {
+      kind: "base",
+      resize: ({ width, height }) => ({ toBitmap: () => Buffer.alloc(width * height * 4) }),
+    };
+    trayManager.baseIcon = base;
+    createdBitmaps.length = 0;
+
+    trayManager.updateTrayStatus();
+    assert.deepEqual(images, [], "a new tray already shows the plain icon");
+    assert.equal(tooltips.at(-1), "tray.tooltip");
+
+    status = "listening";
+    trayManager.updateTrayStatus();
+    assert.equal(images.at(-1).kind, "badged");
+    assert.equal(tooltips.at(-1), "tray.tooltip (tray.status.listening)");
+    assert.equal(createdBitmaps.at(-1).width, 32);
+
+    // The same status isn't redrawn or set again.
+    trayManager.updateTrayStatus();
+    assert.equal(images.length, 1);
+
+    status = "processing";
+    trayManager.updateTrayStatus();
+    status = "listening";
+    trayManager.updateTrayStatus();
+    assert.equal(createdBitmaps.length, 2, "each status icon is drawn once");
+    assert.equal(images.at(-1), images[0]);
+
+    status = "idle";
+    trayManager.updateTrayStatus();
+    assert.equal(images.at(-1), base);
+  } finally {
+    Object.defineProperty(process, "platform", originalPlatform);
+  }
 });

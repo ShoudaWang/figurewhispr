@@ -5560,6 +5560,11 @@
       "hide": "إخفاء لوحة الإملاء"
     },
     "moveDictationHere": "نقل لوحة الإملاء إلى هذه الشاشة",
+    "status": {
+      "listening": "يستمع",
+      "processing": "جارٍ المعالجة",
+      "meeting": "جارٍ تسجيل الاجتماع"
+    },
     "openControlPanel": "فتح لوحة التحكم",
     "hideControlPanel": "إخفاء لوحة التحكم",
     "quit": "إنهاء FigureWhispr",

@@ -10982,6 +10982,7 @@ class IPCHandlers {
         );
       },
       stop: (sessionId) => stopMeetingTranscription(sessionId),
+      onActiveChange: (active) => this.windowManager?.setMeetingRecordingActive?.(active),
       onError: (error, sessionId) => {
         debugLogger.error(
           "Meeting transcription owner-loss teardown failed",

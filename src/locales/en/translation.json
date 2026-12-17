@@ -63,6 +63,11 @@
       "hide": "Hide Dictation Panel"
     },
     "moveDictationHere": "Move Dictation Panel to This Screen",
+    "status": {
+      "listening": "Listening",
+      "processing": "Processing",
+      "meeting": "Recording meeting"
+    },
     "openControlPanel": "Open Control Panel",
     "hideControlPanel": "Hide Control Panel",
     "quit": "Quit FigureWhispr",

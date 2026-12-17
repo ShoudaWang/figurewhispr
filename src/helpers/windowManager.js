@@ -31,6 +31,7 @@ const {
   shouldIgnoreDictationHotkey,
   isDictationRecording,
 } = require("./dictationLifecycle");
+const { resolveTrayStatus } = require("./trayStatusIcon");
 const { DEV_SERVER_PORT } = DevServerManager;
 const DRAG_MOVE_TOLERANCE_PX = 2;
 const ERR_ABORTED = -3;
@@ -123,6 +124,7 @@ class WindowManager {
     this._activeHorizontalDirection = null;
     this._isDictatingToggle = false;
     this._dictationLifecycleState = DICTATION_LIFECYCLE.IDLE;
+    this._meetingRecordingActive = false;
     this._dictationAttempt = null;
     this._pendingMeetingNoteNavigation = null;
     this._pendingNoteNavigation = null;
@@ -1079,6 +1081,28 @@ class WindowManager {
     this.syncUserRecording();
     this.onDictationStateChanged?.();
     return true;
+  }
+
+  // What the tray icon shows: dictation, the voice assistant's mic and a
+  // meeting recording, in that order of priority (trayStatusIcon.js).
+  getTrayStatus() {
+    return resolveTrayStatus({
+      dictation: this._dictationLifecycleState,
+      agentVoice: this.agentWindow?.voiceState,
+      meetingRecording: this._meetingRecordingActive,
+    });
+  }
+
+  setMeetingRecordingActive(active) {
+    const next = active === true;
+    if (next === this._meetingRecordingActive) return;
+    this._meetingRecordingActive = next;
+    this.onDictationStateChanged?.();
+  }
+
+  // The agent window's voice state changed (listening or transcribing).
+  notifyAgentVoiceStateChanged() {
+    this.onDictationStateChanged?.();
   }
 
   // The tray's listen item is a toggle over this state, like the pill's.
