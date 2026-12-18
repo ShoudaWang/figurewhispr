@@ -13191,10 +13191,14 @@ class IPCHandlers {
 
     ipcMain.handle("gemini-streaming-warmup", async (event, options = {}) => {
       try {
-        if (this.geminiStreaming?.isConnected) {
+        if (this.geminiStreaming?.isConnected && this.geminiStreaming.isUnused()) {
           ensureGeminiStreaming(event);
           debugLogger.debug("Gemini Live connection already warm", {}, "streaming");
           return { success: true, alreadyWarm: true };
+        }
+        // A used socket is replaced, never kept warm (see isUnused).
+        if (this.geminiStreaming?.isConnected && !geminiConnectInFlight) {
+          await this.geminiStreaming.disconnect(false);
         }
         await connectGeminiStreaming(event, options);
         return { success: true };
@@ -13216,10 +13220,13 @@ class IPCHandlers {
       try {
         const streaming = ensureGeminiStreaming(event);
         if (geminiConnectInFlight) await geminiConnectInFlight;
+        // A socket that already carried audio (a dictation stopped while it
+        // connected) is never reused: it would hand that dictation's words on.
         const usedWarmConnection =
           streaming.isConnected &&
           !options.forceNew &&
-          streaming.connectionKey === geminiConnectionKey(options);
+          streaming.connectionKey === geminiConnectionKey(options) &&
+          streaming.isUnused();
         if (!usedWarmConnection) {
           if (streaming.isConnected) await streaming.disconnect(false);
           await connectGeminiStreaming(event, options);

@@ -79,6 +79,10 @@ class FakeStreaming {
   hasWarmConnection() {
     return this.warmToken !== null;
   }
+  // No audio ever flows through the fake, so an open socket is always unused.
+  isUnused() {
+    return true;
+  }
   cleanupWarmConnection() {
     this.warmToken = null;
     this.warmConnectionOptions = null;

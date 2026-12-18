@@ -6450,6 +6450,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         ? this.processWithGeminiUltrafast(fallbackBlob, { durationSeconds }, wasCancelled).then(
             (result) => {
               if (result?.text?.trim()) return result;
+              // Ultrafast heard nothing and the speech gate measured no speech
+              // (silence, or noise without a speech window): nothing was said.
+              // The live stream invents words on silence ("input"), so its
+              // text is not a fallback here.
+              const gate = getLocalSpeechGateDecision(this._streamingSpeechGateState);
+              if (result && gate.skip) {
+                logger.info(
+                  "Gemini Ultrafast heard no speech and the speech gate agrees; pasting nothing",
+                  { gate: gate.reason },
+                  "streaming"
+                );
+                return { ...result, text: "" };
+              }
               logger.info(
                 "Gemini Ultrafast returned no text; using the live transcript",
                 {},
@@ -6672,7 +6685,9 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         );
       }
     };
-    let batchFallbackAttempted = false;
+    // Ultrafast already transcribed the whole recording, so an empty answer
+    // (silence) is never sent to the batch model as well.
+    let batchFallbackAttempted = Boolean(ultrafastResult);
     // Transcribes the kept recording. With `streamedText`, a fallback that
     // fails or hears nothing leaves that text as the transcript instead of
     // ending the dictation. Returns "cancelled" when the dictation was

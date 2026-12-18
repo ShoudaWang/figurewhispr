@@ -102,6 +102,19 @@ class GeminiLiveStreaming {
     this.coldStartBufferSize = 0;
   }
 
+  // A warm socket may only carry a new dictation if no audio ever went over it:
+  // the server keeps transcribing what it was sent, so a socket a stopped
+  // dictation reached (its cold-start buffer flushed after the stop) would hand
+  // that dictation's words to the next one.
+  isUnused() {
+    return (
+      this.audioBytesSent === 0 &&
+      this.coldStartBufferSize === 0 &&
+      this.completedSegments.length === 0 &&
+      !this.openTurnPartial
+    );
+  }
+
   // A turn the server never finalized (it can go silent after audioStreamEnd)
   // exists only as its partial, so the transcript keeps it rather than losing
   // everything since the last pause.
@@ -436,7 +449,15 @@ class GeminiLiveStreaming {
       readyState: this.ws?.readyState,
     });
 
-    if (!this.ws) return this._takeTranscript();
+    if (!this.ws) {
+      // Stopped while the connect still fetches its token: drop the audio it
+      // buffered, or the socket it opens next would send it and transcribe a
+      // dictation that is already over.
+      this.bufferingAudio = false;
+      this.coldStartBuffer = [];
+      this.coldStartBufferSize = 0;
+      return this._takeTranscript();
+    }
 
     this.isDisconnecting = true;
 

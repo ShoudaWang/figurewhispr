@@ -1486,6 +1486,53 @@ test("with Ultrafast, a stop during a hanging connect sends the recording at onc
   connect();
 });
 
+async function stopUltrafastWithLiveText(t, { speech }) {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  let partial;
+  const provider = liveStreamProvider({
+    onPartial: (listener) => {
+      partial = listener;
+      return () => {};
+    },
+    stop: async () => ({ success: true, text: "请用中文给Ling写这个。" }),
+  });
+  const { manager, errors, batches, completions } = createByokStartingManager(
+    AudioManager,
+    "gemini",
+    provider
+  );
+  manager.shouldUseGeminiUltrafast = () => true;
+  // Ultrafast answered and heard nothing.
+  manager.processWithGeminiUltrafast = async () => ({
+    text: "",
+    model: "gemini-3.5-flash-lite",
+    source: "gemini-ultrafast",
+  });
+
+  assert.equal(await manager.startStreamingRecording(), true);
+  // A silent recording still sends frames, just quiet ones.
+  const frame = speech ? speechPcm : () => new Int16Array(800).buffer;
+  for (let i = 0; i < 20; i += 1) manager.streamingProcessor.port.onmessage({ data: frame() });
+  partial("请用中文给Ling写这个。");
+  await manager.stopStreamingRecording();
+  while (manager._streamingStopPromise) await manager._streamingStopPromise;
+  return { errors, batches, completions };
+}
+
+test("with Ultrafast, a silent recording pastes nothing, whatever the live stream says", async (t) => {
+  const { errors, batches, completions } = await stopUltrafastWithLiveText(t, { speech: false });
+  assert.equal(completions.at(-1)?.text, "");
+  assert.deepEqual(batches, [], "the batch model isn't asked again");
+  assert.deepEqual(errors, []);
+});
+
+test("with Ultrafast, an empty answer for a recording with speech keeps the live transcript", async (t) => {
+  const { errors, completions } = await stopUltrafastWithLiveText(t, { speech: true });
+  assert.equal(completions.at(-1)?.text, "请用中文给Ling写这个。");
+  assert.deepEqual(errors, []);
+});
+
 test("a failed-over upload error is reported and kept for retry, not shown as silence", async (t) => {
   const AudioManager = await loadManagerClass(t);
   useManagedOrukeetSettings();

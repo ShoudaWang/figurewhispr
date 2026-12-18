@@ -638,3 +638,43 @@ test("an unexpected close hands the transcript over and reports the loss once", 
     }
   );
 });
+
+test("a stop during the token fetch drops the buffered audio, so the socket opened next stays unused", async () => {
+  await withServer(async ({ streaming, received }) => {
+    // The dictation starts buffering, then stops before the socket exists.
+    streaming.beginConnecting();
+    streaming.sendAudio(Buffer.alloc(1600, 7));
+    assert.equal(streaming.isUnused(), false, "buffered audio counts as used");
+    assert.deepEqual(await streaming.disconnect(), { text: "" });
+
+    // The connect that was in flight finishes after the stop.
+    await streaming.connect({ token: "t", mode: "byok" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(audioFrames(received).length, 0, "the stopped dictation's audio is never sent");
+    assert.equal(streaming.isUnused(), true, "the socket can carry the next dictation");
+  });
+});
+
+test("a socket that carried audio or holds a transcript is no longer unused", async () => {
+  await withServer(
+    async ({ streaming }) => {
+      await streaming.connect({ token: "t", mode: "byok" });
+      assert.equal(streaming.isUnused(), true);
+      streaming.sendAudio(LOUD_FRAME);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(streaming.isUnused(), false);
+      assert.equal(streaming.getFullTranscript(), "Write this for Ling.");
+    },
+    (socket, message) => {
+      if (message.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+      if (message.realtimeInput?.audio) {
+        socket.send(
+          JSON.stringify({
+            serverContent: { inputTranscription: { text: "Write this for Ling." } },
+          })
+        );
+      }
+    }
+  );
+});

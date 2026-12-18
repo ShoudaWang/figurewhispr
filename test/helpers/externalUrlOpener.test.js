@@ -73,10 +73,27 @@ function loadOpener({ spawnOutcome = "spawn" } = {}) {
   }
 }
 
+// The opener never launches explorer.exe under the test runner; this file's
+// spawn is a stand-in, so it runs as the app would.
+const testRunnerContext = process.env.NODE_TEST_CONTEXT;
+delete process.env.NODE_TEST_CONTEXT;
+
 afterEach(() => {
   Module._load = originalLoad;
   setPlatform(originalPlatform);
   setSystemRoot(originalSystemRoot);
+  delete process.env.NODE_TEST_CONTEXT;
+});
+
+test("under the test runner a link never launches a real browser through explorer.exe", async () => {
+  const { openExternalUrl, spawnCalls, openExternalCalls } = loadOpener();
+  setPlatform("win32");
+  process.env.NODE_TEST_CONTEXT = testRunnerContext || "child";
+
+  await openExternalUrl("https://example.test/auth");
+
+  assert.equal(spawnCalls.length, 0);
+  assert.deepEqual(openExternalCalls, ["https://example.test/auth"]);
 });
 
 test("win32 https URLs launch through explorer.exe, outside our process tree", async () => {

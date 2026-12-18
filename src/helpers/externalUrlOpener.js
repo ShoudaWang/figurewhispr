@@ -26,10 +26,16 @@ const debugLogger = require("./debugLogger");
 // eligible because this shell-less spawn never expands %VAR%-style sequences.
 const EXPLORER_BREAKING_CHARS = /[?#=,]/;
 
+// Node's test runner marks the processes it runs. Tests stand in for
+// shell.openExternal, but not for explorer.exe, so on Windows every test that
+// opens a link (OAuth, meeting Join) would open a real browser tab.
+const underTestRunner = () => Boolean(process.env.NODE_TEST_CONTEXT);
+
 async function openExternalUrl(url) {
   const { protocol, href } = new URL(url);
   if (
     process.platform === "win32" &&
+    !underTestRunner() &&
     (protocol === "http:" || protocol === "https:") &&
     !EXPLORER_BREAKING_CHARS.test(href)
   ) {
