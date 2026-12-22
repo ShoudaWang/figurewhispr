@@ -1533,6 +1533,35 @@ test("with Ultrafast, an empty answer for a recording with speech keeps the live
   assert.deepEqual(errors, []);
 });
 
+test("with Ultrafast's text in hand, the stream is discarded, not waited for", async (t) => {
+  const AudioManager = await loadManagerClass(t);
+  installCapture(t);
+  const stops = [];
+  const provider = liveStreamProvider({
+    stop: async (options) => {
+      stops.push(options);
+      return { success: true, text: "" };
+    },
+  });
+  const { manager, completions } = createByokStartingManager(AudioManager, "gemini", provider);
+  manager.shouldUseGeminiUltrafast = () => true;
+  manager.processWithGeminiUltrafast = async () => ({
+    text: "Done.",
+    model: "gemini-3.5-flash-lite",
+    source: "gemini-ultrafast",
+  });
+
+  assert.equal(await manager.startStreamingRecording(), true);
+  for (let i = 0; i < 20; i += 1) {
+    manager.streamingProcessor.port.onmessage({ data: speechPcm() });
+  }
+  await manager.stopStreamingRecording();
+  while (manager._streamingStopPromise) await manager._streamingStopPromise;
+
+  assert.equal(completions.at(-1)?.text, "Done.");
+  assert.deepEqual(stops, [{ discard: true }]);
+});
+
 test("a failed-over upload error is reported and kept for retry, not shown as silence", async (t) => {
   const AudioManager = await loadManagerClass(t);
   useManagedOrukeetSettings();

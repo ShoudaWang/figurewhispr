@@ -43,7 +43,8 @@ async function transcribeWithGemini(
     });
   }
 
-  const resolvedModel = model || "gemini-3.5-transcribe";
+  // Live models only stream; this endpoint refuses them.
+  const resolvedModel = model && !/-live(?:-\d+)?$/i.test(model) ? model : "gemini-3.5-transcribe";
   const transcriptionConfig = {};
   if (language && language !== "auto") {
     transcriptionConfig.language_codes = [language];

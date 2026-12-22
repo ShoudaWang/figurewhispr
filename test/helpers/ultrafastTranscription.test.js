@@ -6,7 +6,9 @@ import {
   ULTRAFAST_PREVIEW_DEFAULT,
   buildUltrafastLanguageClause,
   collapseCjkSpaces,
+  isImplausiblyLong,
   stripFillerWords,
+  withUltrafastBatchProvider,
   formatUltrafastLanguages,
   parseUltrafastLanguages,
   formatUltrafastPreview,
@@ -275,4 +277,66 @@ test("Ultrafast model options keep a saved model neither list has", () => {
     registry: registryWithGemini,
   });
   assert.deepEqual(options[0], { id: "gemini-4-argon", name: "Gemini 4 Argon" });
+});
+
+test("stripFillerWords touches only the text around a filler", () => {
+  for (const text of [
+    "Steps:\n- one\n  - nested item\n    code   aligned",
+    "Open the .env file and the .gitignore.",
+    "Wait , what ?",
+  ]) {
+    assert.equal(stripFillerWords(text), text);
+  }
+  assert.equal(
+    stripFillerWords("Uh, open the uh .env file:\n  - first\n    - second  part"),
+    "Open the .env file:\n  - first\n    - second  part"
+  );
+  assert.equal(stripFillerWords("I think so. Uh. Yes."), "I think so. Yes.");
+  assert.equal(stripFillerWords("Uh um, we should go."), "We should go.");
+});
+
+test("stripFillerWords keeps um where it is a word or a unit", () => {
+  for (const [text, languages] of [
+    ["The gap is 10 um wide.", ["en-US"]],
+    ["Wir treffen uns um zehn Uhr.", ["de"]],
+    ["Eu tenho um cachorro.", ["pt"]],
+    // Detection left on: the words around it decide.
+    ["Ich gehe, um das Buch zu holen.", []],
+    ["Ich gehe, um das Buch zu holen.", ["en-US", "de"]],
+    ["Ela comprou um carro para você.", undefined],
+  ]) {
+    assert.equal(stripFillerWords(text, { languages }), text, text);
+  }
+  assert.equal(
+    stripFillerWords("Wir gehen, uh, um zehn.", { languages: ["de"] }),
+    "Wir gehen um zehn."
+  );
+  assert.equal(stripFillerWords("So um we go.", { languages: ["en-US", "de"] }), "So we go.");
+});
+
+test("isImplausiblyLong counts Chinese by character and English by word", () => {
+  const chinese = "我们明天下午三点开会讨论这个项目的进度";
+  assert.equal(isImplausiblyLong(chinese, 4), false);
+  assert.equal(isImplausiblyLong(chinese.repeat(12), 5), true);
+  assert.equal(isImplausiblyLong("word ".repeat(40), 5), false);
+  assert.equal(isImplausiblyLong("word ".repeat(70), 5), true);
+  assert.equal(isImplausiblyLong("word ".repeat(70), null), false);
+});
+
+test("a streaming-only preview leaves the finished recording to Gemini's batch model", () => {
+  const settings = (preview) =>
+    withUltrafastBatchProvider(
+      withUltrafastTranscription({
+        ...standard,
+        geminiUltrafastEnabled: true,
+        geminiUltrafastPreview: preview,
+      })
+    );
+  for (const preview of ["deepgram/nova-3", "assemblyai/universal-3-6-pro"]) {
+    assert.equal(settings(preview).cloudTranscriptionProvider, "gemini");
+    assert.equal(settings(preview).cloudTranscriptionModel, "gemini-3.5-transcribe");
+  }
+  assert.equal(settings("openai/gpt-realtime").cloudTranscriptionProvider, "openai");
+  const other = { ...standard, cloudTranscriptionProvider: "deepgram" };
+  assert.equal(withUltrafastBatchProvider(other), other);
 });

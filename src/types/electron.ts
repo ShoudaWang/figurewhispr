@@ -2710,10 +2710,12 @@ declare global {
         instruction: string;
         thinkingConfig?: Record<string, unknown>;
         durationSeconds?: number | null;
+        requestId?: string;
       }) => Promise<
         | { text: string; model: string; finishReason: string | null; truncated: boolean }
         | { error: string; code?: string }
       >;
+      geminiUltrafastCancel?: (requestId: string) => Promise<boolean>;
       geminiUltrafastPrewarm?: (data: {
         model?: string;
       }) => Promise<{ warmed: boolean; status?: number; reason?: string }>;
@@ -3465,7 +3467,7 @@ declare global {
       >;
       geminiStreamingSend?: (audioBuffer: ArrayBuffer) => void;
       geminiStreamingFinalize?: () => void;
-      geminiStreamingStop?: () => Promise<{
+      geminiStreamingStop?: (options?: { discard?: boolean }) => Promise<{
         success: boolean;
         text?: string;
         model?: string;

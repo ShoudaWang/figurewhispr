@@ -175,7 +175,8 @@ export const XAI_STT_LANGUAGES = new Set([
 ]);
 
 // The live catalog decides first: an offered model is sent as is, and a retired one
-// moves to its replacement. The prefix rules then keep a model the catalog does not know
+// moves to its replacement. A live-only model becomes its provider's batch model, since
+// this route transcribes finished recordings. The prefix rules then keep a model the catalog does not know
 // yet (a remote addition before its catalog loads) instead of resetting it;
 // transcriptionRouteModelAgreement.test.js pins them to every shipping model.
 export function resolveByokModel(provider: string, configuredModel?: string): string {
@@ -183,9 +184,13 @@ export function resolveByokModel(provider: string, configuredModel?: string): st
   if (provider === "custom") return trimmed || "whisper-1";
   if (trimmed) {
     const catalogProvider = getRegistryData().transcriptionProviders.find((p) => p.id === provider);
-    if (catalogProvider?.models.some((model) => model.id === trimmed)) return trimmed;
-    const replacement = retiredReplacement("transcriptionProviders", provider, trimmed);
-    if (replacement) return replacement;
+    const listed = (id: string) => catalogProvider?.models.find((model) => model.id === id);
+    const selected = listed(trimmed)
+      ? trimmed
+      : retiredReplacement("transcriptionProviders", provider, trimmed);
+    if (selected) {
+      return (listed(selected)?.streaming && catalogProvider?.batchModel) || selected;
+    }
     const matchesProvider =
       (provider === "groq" && trimmed.startsWith("whisper-large-v3")) ||
       (provider === "openai" &&
@@ -194,7 +199,9 @@ export function resolveByokModel(provider: string, configuredModel?: string): st
           trimmed === "whisper-1")) ||
       (provider === "mistral" && trimmed.startsWith("voxtral-")) ||
       (provider === "corti" && trimmed.startsWith("corti-")) ||
-      (provider === "gemini" && trimmed.startsWith("gemini-")) ||
+      (provider === "gemini" &&
+        trimmed.startsWith("gemini-") &&
+        !/-live(?:-\d+)?$/i.test(trimmed)) ||
       (provider === "deepgram" && (trimmed.startsWith("nova-") || trimmed.startsWith("flux-"))) ||
       (provider === "assemblyai" &&
         (trimmed.startsWith("universal-") || trimmed.startsWith("slam-")));

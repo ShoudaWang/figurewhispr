@@ -678,3 +678,33 @@ test("a socket that carried audio or holds a transcript is no longer unused", as
     }
   );
 });
+
+test("a socket closed while connecting never takes down the one opened after it", async () => {
+  await withServer(async ({ streaming }) => {
+    const first = streaming.connect({ token: "one", mode: "byok" });
+    await streaming.disconnect(false);
+    // The first socket reports its failure only later, while this one connects.
+    const second = streaming.connect({ token: "two", mode: "byok" });
+    await assert.rejects(first);
+    await second;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(streaming.isConnected, true);
+    assert.equal(streaming.sendAudio(LOUD_FRAME), true);
+  });
+});
+
+test("disconnect(false) doesn't wait for the last turn", async () => {
+  await withServer(
+    async ({ streaming }) => {
+      await streaming.connect({ token: "key", mode: "byok" });
+      streaming.sendAudio(LOUD_FRAME);
+      const started = Date.now();
+      await streaming.disconnect(false);
+      assert.ok(Date.now() - started < 500);
+      assert.equal(streaming.isConnected, false);
+    },
+    (socket, message) => {
+      if (message.setup) socket.send(JSON.stringify({ setupComplete: {} }));
+    }
+  );
+});

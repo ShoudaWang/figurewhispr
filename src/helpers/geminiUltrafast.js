@@ -34,9 +34,17 @@ const GEMINI_AUDIO_MIME_TYPES = {
 // Roughly 32 tokens per second of audio go in; speech is ~2.5 words/s, so cap
 // the output generously above what the recording could hold. A runaway answer
 // or repetition loop then stops instead of running to the model's limit.
-function outputTokenBudget(durationSeconds) {
+function outputTokenBudget(durationSeconds, thinkingAllowance = 0) {
   const seconds = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 120;
-  return Math.min(16384, Math.max(512, Math.ceil(seconds * 12)));
+  return Math.min(16384, Math.max(512, Math.ceil(seconds * 12))) + thinkingAllowance;
+}
+
+// Gemini counts thinking against maxOutputTokens, so a model that cannot turn
+// it off needs room beyond the text, or short dictations end as MAX_TOKENS.
+function thinkingTokenAllowance(thinkingConfig) {
+  if (!thinkingConfig || typeof thinkingConfig !== "object") return 4096;
+  if (thinkingConfig.thinkingBudget === 0 || thinkingConfig.thinkingLevel === "minimal") return 0;
+  return 2048;
 }
 
 // A request Gemini never answers would hold the dictation forever. Past this
@@ -87,7 +95,7 @@ async function runGeminiUltrafastDictation(
 
   const generationConfig = {
     temperature: 0,
-    maxOutputTokens: outputTokenBudget(durationSeconds),
+    maxOutputTokens: outputTokenBudget(durationSeconds, thinkingTokenAllowance(thinkingConfig)),
   };
   if (thinkingConfig && typeof thinkingConfig === "object") {
     generationConfig.thinkingConfig = thinkingConfig;
@@ -198,13 +206,16 @@ async function requestUltrafast({ doFetch, model, apiKey, body, signal }) {
   if (blockReason) {
     throw new Error(`Gemini blocked the request (${blockReason})`);
   }
+  // Silence is an answer with no text; no answer at all is a failure.
+  if (!candidate) throw new Error("Gemini returned no answer");
   return {
     text,
     model,
     finishReason,
-    // Cut off by the output cap: likely a repetition loop or an answer rather
-    // than a transcript. The renderer falls back to the two-step pipeline.
-    truncated: finishReason === "MAX_TOKENS",
+    // Anything but a normal end is not the whole dictation: MAX_TOKENS is likely
+    // a repetition loop, SAFETY, RECITATION and the like stop mid-text. The
+    // renderer falls back to the two-step pipeline.
+    truncated: !!finishReason && finishReason !== "STOP",
   };
 }
 

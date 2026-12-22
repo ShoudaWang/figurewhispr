@@ -61,12 +61,15 @@ import {
   buildUltrafastLanguageClause,
   collapseCjkSpaces,
   stripFillerWords,
+  isImplausiblyLong,
+  withUltrafastBatchProvider,
   withUltrafastTranscription,
 } from "./ultrafastTranscription.js";
 
 // Dictation reads its transcription selection through the Ultrafast overlay, so
 // Ultrafast mode's own live preview model drives streaming and the fallback.
 const getSettings = () => withUltrafastTranscription(getStoreSettings());
+const getBatchSettings = () => withUltrafastBatchProvider(getSettings());
 
 import {
   effectiveAudioRetentionDays,
@@ -185,7 +188,7 @@ import {
 } from "../utils/snippets";
 import { normalizeAgentSelectionContext } from "../utils/agentSelectionContext";
 import { getAgentName } from "../utils/agentName";
-import { geminiCatalogThinkingFloor } from "../services/ai/thinkingSuppressionDialects";
+import { guessGeminiThinkingFloor } from "../services/ai/thinkingSuppressionDialects";
 import { shouldDisplayDictationPreview } from "../utils/transcriptionPreview";
 import {
   buildSelectionEditSystemPrompt,
@@ -317,16 +320,15 @@ function isRejectedRequest(response) {
   return response?.code === PROVIDER_ERROR_CODES.BAD_REQUEST || response?.status === 415;
 }
 
-// Lowest-latency thinking setting the model accepts: the catalog's floor when
-// it lists one, else no thinking on 2.5 Flash and minimal thinking on 3.x+.
-function geminiUltrafastThinkingConfig(model) {
-  const floor = geminiCatalogThinkingFloor(model);
-  if (floor) return floor;
-  if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: 0, includeThoughts: false };
-  if (/^gemini-([3-9]|\d\d)/.test(model)) {
-    return { thinkingLevel: "minimal", includeThoughts: false };
-  }
-  return undefined;
+// Models that refused the thinking setting picked for them, so only the first
+// dictation of a run pays for the second request.
+const ultrafastThinkingRefused = new Set();
+
+function isThinkingRefusal(response) {
+  // Main sends the provider's own words only in the redacted details.
+  return /thinking/i.test(
+    `${response?.error ?? ""} ${response?.technicalDetails?.underlyingError ?? ""}`
+  );
 }
 
 function dictationAgentReachable(settings) {
@@ -600,7 +602,7 @@ const STREAMING_PROVIDERS = {
     start: (opts) => window.electronAPI.geminiStreamingStart(opts),
     send: (buf) => window.electronAPI.geminiStreamingSend(buf),
     finalize: () => window.electronAPI.geminiStreamingFinalize(),
-    stop: () => window.electronAPI.geminiStreamingStop(),
+    stop: (opts) => window.electronAPI.geminiStreamingStop(opts),
     status: () => window.electronAPI.geminiStreamingStatus(),
     onPartial: (cb) => window.electronAPI.onGeminiPartialTranscript(cb),
     onFinal: (cb) => window.electronAPI.onGeminiFinalTranscript(cb),
@@ -2492,6 +2494,19 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
           );
         }
       }
+      if (
+        ultrafastResult &&
+        !ultrafastResult.text &&
+        speechGateDecision.reason === "speech_detected"
+      ) {
+        // The microphone measured speech, so an empty answer is worth a second opinion.
+        logger.info(
+          "Gemini Ultrafast returned no text; transcribing the recording",
+          {},
+          "transcription"
+        );
+        ultrafastResult = null;
+      }
       if (ultrafastResult) {
         activeModel = ultrafastResult.model;
         result = ultrafastResult;
@@ -2689,6 +2704,25 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     }
   }
 
+  // Esc ends the wait at once and aborts the request in the main process,
+  // instead of holding the dictation until Gemini answers or times out.
+  async _callGeminiUltrafast(call, payload) {
+    const requestId = crypto.randomUUID();
+    let cancel;
+    const cancelled = new Promise((_, reject) => {
+      cancel = () => {
+        window.electronAPI?.geminiUltrafastCancel?.(requestId)?.catch?.(() => {});
+        reject(new DOMException("Transcription cancelled", "AbortError"));
+      };
+    });
+    this._cancelUltrafastRequest = cancel;
+    try {
+      return await Promise.race([call({ ...payload, requestId }), cancelled]);
+    } finally {
+      if (this._cancelUltrafastRequest === cancel) this._cancelUltrafastRequest = null;
+    }
+  }
+
   async _runGeminiUltrafast(audioBlob, metadata, wasCancelled) {
     const settings = getSettings();
     const call = window.electronAPI?.geminiUltrafastDictation;
@@ -2740,14 +2774,12 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       : null;
     // The Ultrafast language hint, or else the app's transcription language.
     const spokenLanguage = this.getEffectiveSttLanguage(settings);
-    const languageClause = buildUltrafastLanguageClause(
-      settings.ultrafastLanguageHints?.length
-        ? settings.ultrafastLanguageHints
-        : spokenLanguage && spokenLanguage !== "auto"
-          ? [spokenLanguage]
-          : [],
-      getLanguageLabel
-    );
+    const spokenLanguages = settings.ultrafastLanguageHints?.length
+      ? settings.ultrafastLanguageHints
+      : spokenLanguage && spokenLanguage !== "auto"
+        ? [spokenLanguage]
+        : [];
+    const languageClause = buildUltrafastLanguageClause(spokenLanguages, getLanguageLabel);
     const vocabulary = cleanupEnabled ? null : this.getPersonalDictionaryPrompt(settings);
     // GeminiWhisperLite's single-pass instructions, word for word.
     const literalClause =
@@ -2782,11 +2814,14 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         literalClause;
 
     const model = (settings.geminiUltrafastModel || "gemini-3.5-flash-lite").trim();
-    const thinkingConfig = geminiUltrafastThinkingConfig(model);
+    // The lowest-latency setting the model accepts.
+    const thinkingConfig = ultrafastThinkingRefused.has(model)
+      ? undefined
+      : guessGeminiThinkingFloor(model);
     const durationSeconds = metadata.durationSeconds ?? null;
     let withThinking = true;
     const request = async () =>
-      call({
+      this._callGeminiUltrafast(call, {
         audioBuffer: await audio.arrayBuffer(),
         mimeType: audio.type || "audio/wav",
         model,
@@ -2797,8 +2832,9 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       });
 
     let response = await request();
-    if (response?.error && thinkingConfig && /thinking/i.test(response.error)) {
+    if (response?.error && thinkingConfig && isThinkingRefusal(response)) {
       // A model that rejects this thinking setting: retry with its default.
+      ultrafastThinkingRefused.add(model);
       withThinking = false;
       response = await request();
     }
@@ -2818,15 +2854,13 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     timings.transcriptionProcessingDurationMs = Math.round(performance.now() - started);
 
     if (response.truncated) {
-      throw new Error("Gemini Ultrafast output hit the output limit");
+      throw new Error(`Gemini Ultrafast stopped early (${response.finishReason})`);
     }
     let text = collapseCjkSpaces((response.text || "").trim());
     // Polished is told to drop fillers but now and then keeps an "uh" or "um";
     // Verbatim keeps them on purpose.
-    if (cleanupEnabled) text = stripFillerWords(text);
-    // Far more words than the recording could hold: the model answered or
-    // drafted instead of transcribing.
-    if (durationSeconds && text.split(/\s+/).length > durationSeconds * 6 + 30) {
+    if (cleanupEnabled) text = stripFillerWords(text, { languages: spokenLanguages });
+    if (isImplausiblyLong(text, durationSeconds)) {
       throw new Error("Gemini Ultrafast output is implausibly long for the recording");
     }
     // On silence or noise the model can recite the dictionary it was given
@@ -3218,7 +3252,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   }
 
   async getAPIKey() {
-    const s = getSettings();
+    const s = getBatchSettings();
     if (shouldSkipTranscriptionApiKey(s)) {
       return null;
     }
@@ -4412,7 +4446,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
   async processWithOpenAIAPI(audioBlob, metadata = {}, wasCancelled = neverCancelled) {
     const timings = {};
     let requestController = null;
-    const apiSettings = getSettings();
+    const apiSettings = getBatchSettings();
     const language = getBaseLanguageCode(this.getEffectiveSttLanguage(apiSettings));
     const allowLocalFallback = apiSettings.allowLocalFallback;
     const fallbackModel = apiSettings.fallbackWhisperModel || "base";
@@ -4944,7 +4978,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
 
   getTranscriptionModel() {
     try {
-      const s = getSettings();
+      const s = getBatchSettings();
       const selfHostedModel = resolveSelfHostedTranscriptionModel(s);
       if (selfHostedModel) return selfHostedModel;
       const provider = s.cloudTranscriptionProvider || "openai";
@@ -6214,6 +6248,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     window.electronAPI?.cancelCloudTranscription?.();
     this._activeTranscriptionAbortController?.abort();
     this._activeTranscriptionAbortController = null;
+    this._cancelUltrafastRequest?.();
     this.pendingSelectionEdit = null;
     this.pendingAssistantConversation = null;
     this.pendingCleanupFailure = null;
@@ -6273,7 +6308,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
           this.micRecovery.stop();
           this.cleanupStreamingAudio();
           this.cleanupStreamingListeners(sessionId);
-          return this.getStreamingProvider(providerName).stop?.();
+          return this.getStreamingProvider(providerName).stop?.({ discard: true });
         })
         .catch((error) => {
           logger.debug(
@@ -6321,7 +6356,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
       this.cleanupStreamingListeners(sessionId);
       this._streamingFallbackSegments = [];
       try {
-        await this.getStreamingProvider(providerName).stop?.();
+        await this.getStreamingProvider(providerName).stop?.({ discard: true });
       } catch (error) {
         logger.debug(
           "Streaming disconnect after cancellation failed",
@@ -6540,7 +6575,8 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     // arrived, so the recording is transcribed instead.
     const stopResult = await settleWithin(
       Promise.resolve()
-        .then(() => provider.stop())
+        // With Ultrafast's text in hand, nothing waits for the stream's last turn.
+        .then(() => provider.stop(ultrafastResult ? { discard: true } : undefined))
         .catch((e) => {
           logger.debug("Streaming disconnect error", { error: e.message }, "streaming");
           return { success: false };

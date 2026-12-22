@@ -213,19 +213,29 @@ class GeminiLiveStreaming {
         reject(new Error("Gemini Live connection timeout"));
       }, WEBSOCKET_TIMEOUT_MS);
 
-      this.ws = new WebSocket(url);
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      // A closed socket reports its error and close later, when the next one may
+      // already be connecting or live. Those events settle only their own
+      // connect; the shared state belongs to the current socket.
+      const isStale = () => this.ws !== ws;
 
-      this.ws.on("open", () => {
+      ws.on("open", () => {
+        if (isStale()) return;
         // Audio sent before setupComplete is discarded by the server, so the
         // setup message is the only thing that goes out on open.
-        this.ws.send(JSON.stringify(this.buildSetupMessage(options)));
+        ws.send(JSON.stringify(this.buildSetupMessage(options)));
       });
 
-      this.ws.on("message", (data) => {
-        this.handleMessage(data);
+      ws.on("message", (data) => {
+        if (!isStale()) this.handleMessage(data);
       });
 
-      this.ws.on("error", (error) => {
+      ws.on("error", (error) => {
+        if (isStale()) {
+          reject(error);
+          return;
+        }
         const wasActive = this.isConnected;
         debugLogger.error("Gemini Live WebSocket error", { error: error.message });
         this.cleanup();
@@ -237,7 +247,11 @@ class GeminiLiveStreaming {
         }
       });
 
-      this.ws.on("close", (code, reason) => {
+      ws.on("close", (code, reason) => {
+        if (isStale()) {
+          reject(closeFrameError(code));
+          return;
+        }
         const wasActive = this.isConnected;
         debugLogger.debug("Gemini Live WebSocket closed", {
           code,
@@ -459,6 +473,7 @@ class GeminiLiveStreaming {
       return this._takeTranscript();
     }
 
+    const ws = this.ws;
     this.isDisconnecting = true;
 
     if (closeStream && this.ws.readyState === WebSocket.OPEN && this.isConnected) {
@@ -470,8 +485,10 @@ class GeminiLiveStreaming {
       if (!this._turnEnded) await this._awaitTurnEnd();
     }
 
-    const result = this._takeTranscript();
-    this.cleanup();
+    // The socket can drop, and the next one open, while this waited.
+    const replaced = this.ws !== null && this.ws !== ws;
+    const result = replaced ? { text: "" } : this._takeTranscript();
+    if (!replaced) this.cleanup();
     this.isDisconnecting = false;
     return result;
   }

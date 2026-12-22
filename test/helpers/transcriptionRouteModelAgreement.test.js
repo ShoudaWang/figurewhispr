@@ -28,9 +28,11 @@ test("every shipping registry model survives resolveByokModel", async () => {
     assert.ok(provider, `registry is missing provider ${providerId}`);
 
     for (const model of provider.models) {
+      // A live-only model can't transcribe a finished recording.
+      const expected = (model.streaming && provider.batchModel) || model.id;
       assert.equal(
         resolveByokModel(providerId, model.id),
-        model.id,
+        expected,
         `${providerId}/${model.id} is offered by the picker but rewritten by the resolver`
       );
     }
@@ -82,4 +84,13 @@ test("a model belonging to another provider degrades to the provider default", a
   assert.equal(resolveByokModel("gemini", "whisper-1"), "gemini-3.5-transcribe");
   assert.equal(resolveByokModel("deepgram", "whisper-1"), "nova-3");
   assert.equal(resolveByokModel("assemblyai", "nova-3"), "universal-3-6-pro");
+});
+
+test("a Gemini Live model never reaches the batch endpoint", async () => {
+  const { resolveByokModel } = await load();
+
+  for (const id of ["gemini-3.5-transcribe-live", "gemini-transcribe-live-1", "gemini-9-live"]) {
+    assert.equal(resolveByokModel("gemini", id), "gemini-3.5-transcribe");
+  }
+  assert.equal(resolveByokModel("gemini", "gemini-transcribe-1"), "gemini-transcribe-1");
 });

@@ -126,7 +126,11 @@ export function trimSilence(samples: Float32Array, sampleRate: number): Float32A
   const peak = sorted[frameCount - 1];
   if (peak < 1e-4) return samples;
   const noiseFloor = sorted[Math.floor(frameCount * 0.1)];
-  const threshold = Math.max(Math.min(noiseFloor * 4, peak * 0.25), peak * 0.03, 0.001);
+  // Speech barely above the room can't be told from it, so nothing is cut.
+  if (noiseFloor > 1e-4 && peak < noiseFloor * 6) return samples;
+  // Low on purpose: a sentence trails off well below its loudest word, and
+  // keeping some room noise costs less than losing the last word.
+  const threshold = Math.max(Math.min(noiseFloor * 2.5, peak * 0.15), peak * 0.03, 0.001);
 
   // Two loud frames in a row, so a click or pop does not count as speech.
   const loud = (f: number) => rms[f] > threshold && rms[f + 1] > threshold;

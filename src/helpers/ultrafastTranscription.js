@@ -6,6 +6,7 @@
 // to when the Ultrafast request fails, both come from it. Its language hint (the
 // languages the user speaks) reaches Gemini the same way. Pure module.
 import { getRegistryData } from "../models/registryData.js";
+import { STREAMING_ONLY_PROVIDERS } from "./transcriptionRoute.ts";
 
 export const ULTRAFAST_PREVIEW_OFF = "off";
 export const ULTRAFAST_PREVIEW_DEFAULT = "gemini/gemini-3.5-transcribe-live";
@@ -147,36 +148,84 @@ export function collapseCjkSpaces(text) {
 
 // uh, uhh, uhm, um, umm, erm, as whole words. Lowercase or capitalized only,
 // so an acronym like "UM" stays; "uh-huh" stays too. "ah" and "er" are left
-// alone: they can be real words.
-const FILLER = String.raw`(?<![\p{L}\p{N}'’-])(?:[Uu](?:h+m*|m+)|[Ee]rm+)(?![\p{L}\p{N}'’-])`;
-// The punctuation a filler drags along: "uh," "uh…" "uh...".
-const TRAILING = String.raw`(?:[ \t]*(?:,|\.{3}|…))?`;
-const FILLER_BETWEEN_COMMAS = new RegExp(String.raw`,[ \t]*${FILLER}[ \t]*(?:,|\.{3}|…)`, "gu");
-const FILLER_OPENING_SENTENCE = new RegExp(
-  String.raw`(^|[.!?][ \t]+|\n[ \t]*)${FILLER}${TRAILING}[ \t]*(\p{Ll})?`,
-  "gu"
-);
-const FILLER_BEFORE_END = new RegExp(String.raw`,?[ \t]*${FILLER}(?=[ \t]*(?:[.!?]|$))`, "gmu");
-const FILLER_INSIDE = new RegExp(String.raw`[ \t]+${FILLER}${TRAILING}(?=[ \t])`, "gu");
+// alone: they can be real words. A plain "um" after a number is a unit
+// ("10 um"), and in some languages it is an ordinary word, so there only the
+// drawn-out "umm" counts.
+const UM = String.raw`(?<!\d[ \t]?)[Uu]m+`;
+const DRAWN_OUT_UM = String.raw`[Uu]mm+`;
+
+function buildFillerPatterns(um) {
+  const filler = String.raw`(?<![\p{L}\p{N}'’-])(?:[Uu]h+m*|${um}|[Ee]rm+)(?![\p{L}\p{N}'’-])`;
+  // The punctuation a filler drags along: "uh," "uh…" "uh...".
+  const trailing = String.raw`(?:[ \t]*(?:,|\.{3}|…))?`;
+  const run = String.raw`(?:${filler}${trailing}[ \t]*)+`;
+  return {
+    any: new RegExp(filler, "u"),
+    // A sentence of nothing but fillers: "I think so. Uh. Yes."
+    wholeSentence: new RegExp(String.raw`(?<=^|[.!?\n])[ \t]*${run}[.!?]+(?=\s|$)`, "gu"),
+    betweenCommas: new RegExp(String.raw`,[ \t]*${filler}[ \t]*(?:,|\.{3}|…)[ \t]*`, "gu"),
+    openingSentence: new RegExp(String.raw`(^|[.!?][ \t]+|\n[ \t]*)${run}(\p{Ll})?`, "gu"),
+    beforeEnd: new RegExp(String.raw`,?[ \t]*${filler}[ \t]*(?=[.!?]+(?:[\s"'”’)\]]|$)|$)`, "gmu"),
+    inside: new RegExp(String.raw`[ \t]+${filler}${trailing}(?=[ \t])`, "gu"),
+  };
+}
+
+const FILLERS = buildFillerPatterns(UM);
+const FILLERS_WITHOUT_UM = buildFillerPatterns(DRAWN_OUT_UM);
+
+// German "um" (around, in order to), Portuguese and Galician "um" (a, one),
+// Icelandic "um" (about).
+const UM_IS_A_WORD = new Set(["de", "pt", "gl", "is"]);
+const UM_LANGUAGE_WORDS =
+  /(?<![\p{L}\p{N}])(?:der|das|und|ist|nicht|zu|ein|eine|mit|ich|wir|que|não|uma|para|são|está|eu|você|og|að|ekki)(?![\p{L}\p{N}])/iu;
+
+function umIsAFiller(text, languages) {
+  const bases = languages.map((code) => String(code).toLowerCase().split("-")[0]);
+  const risky = bases.filter((base) => UM_IS_A_WORD.has(base));
+  if (bases.length && !risky.length) return true;
+  if (risky.length && risky.length === bases.length) return false;
+  // Detection was left on, or one of several languages has the word: judge the text.
+  return !UM_LANGUAGE_WORDS.test(text);
+}
 
 /**
  * Removes the "uh"/"um" fillers Polished Ultrafast is told to drop but
  * occasionally keeps ("talking through my, uh, headset" → "talking through my
- * headset"), with the commas they brought. Repeated phrases are left as they
- * are: telling a stutter from intended repetition takes the model.
+ * headset"), with the commas they brought. Only the text around a filler is
+ * touched: indented lists, code and paths elsewhere stay as they are. Repeated
+ * phrases are left too: telling a stutter from intended repetition takes the
+ * model. `languages` are the codes the user speaks, when known.
  */
-export function stripFillerWords(text) {
+export function stripFillerWords(text, { languages = [] } = {}) {
   if (typeof text !== "string" || !text) return text;
+  const patterns = umIsAFiller(text, languages) ? FILLERS : FILLERS_WITHOUT_UM;
+  if (!patterns.any.test(text)) return text;
   const stripped = text
-    .replace(FILLER_BETWEEN_COMMAS, " ")
-    .replace(FILLER_OPENING_SENTENCE, (_, before, next) => before + (next?.toUpperCase() ?? ""))
-    .replace(FILLER_BEFORE_END, "")
-    .replace(FILLER_INSIDE, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]+([,.!?])/g, "$1")
+    .replace(patterns.wholeSentence, "")
+    .replace(patterns.betweenCommas, (match, offset, whole) => {
+      const next = whole[offset + match.length];
+      return next === undefined || next === "\n" ? "" : " ";
+    })
+    .replace(patterns.openingSentence, (_, before, next) => before + (next?.toUpperCase() ?? ""))
+    .replace(patterns.beforeEnd, "")
+    .replace(patterns.inside, "")
     .trim();
   // A dictation that was nothing but fillers ("Uh.") leaves only punctuation.
   return /^[\s\p{P}]*$/u.test(stripped) ? "" : stripped;
+}
+
+const CJK_CHARACTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+
+/**
+ * Whether the text is longer than anyone could have said in the recording: the
+ * model answered or drafted instead of transcribing. Chinese and Japanese are
+ * counted by character, since they put no spaces between words.
+ */
+export function isImplausiblyLong(text, durationSeconds) {
+  if (!text || !(durationSeconds > 0)) return false;
+  const characters = (text.match(CJK_CHARACTER) || []).length;
+  const words = text.replace(CJK_CHARACTER, " ").match(/[^\s\p{P}]+/gu)?.length ?? 0;
+  return words / (durationSeconds * 6 + 30) + characters / (durationSeconds * 10 + 50) > 1;
 }
 
 function joinLabels(labels) {
@@ -218,5 +267,21 @@ export function withUltrafastTranscription(settings) {
     cloudTranscriptionModel: model,
     // A custom endpoint belongs to the Standard setup, never to these providers.
     cloudTranscriptionBaseUrl: "",
+  };
+}
+
+/**
+ * The settings for transcribing a finished Ultrafast recording. A live preview
+ * from a provider that only streams (Deepgram, AssemblyAI) can't, so Gemini's
+ * batch model does it, on the key Ultrafast already uses. Takes settings that
+ * went through withUltrafastTranscription.
+ */
+export function withUltrafastBatchProvider(settings) {
+  if (!settings?.geminiUltrafastEnabled) return settings;
+  if (!STREAMING_ONLY_PROVIDERS.has(settings.cloudTranscriptionProvider)) return settings;
+  return {
+    ...settings,
+    cloudTranscriptionProvider: ULTRAFAST_BATCH_FALLBACK.provider,
+    cloudTranscriptionModel: ULTRAFAST_BATCH_FALLBACK.model,
   };
 }

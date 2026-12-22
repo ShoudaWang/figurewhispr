@@ -313,3 +313,32 @@ test("model list never throws: no key, refused key, network error and empty list
     reason: "empty",
   });
 });
+
+test("an answer Gemini stopped for any reason but the end is not the whole dictation", async () => {
+  for (const finishReason of ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "OTHER"]) {
+    const { fetchImpl } = makeFetch({
+      candidates: [{ finishReason, content: { parts: [{ text: "partial" }] } }],
+    });
+    assert.equal((await runGeminiUltrafastDictation(base, fetchImpl)).truncated, true);
+  }
+});
+
+test("no answer at all is a failure; an answer without text is silence", async () => {
+  await assert.rejects(runGeminiUltrafastDictation(base, makeFetch({}).fetchImpl), /no answer/);
+  const silent = makeFetch({ candidates: [{ finishReason: "STOP" }] });
+  const result = await runGeminiUltrafastDictation(base, silent.fetchImpl);
+  assert.equal(result.text, "");
+  assert.equal(result.truncated, false);
+});
+
+test("a model that can't turn thinking off gets tokens for it beyond the text", async () => {
+  const budget = async (thinkingConfig) => {
+    const { fetchImpl, calls } = makeFetch({ candidates: [{ finishReason: "STOP" }] });
+    await runGeminiUltrafastDictation({ ...base, durationSeconds: 1, thinkingConfig }, fetchImpl);
+    return JSON.parse(calls[0].init.body).generationConfig.maxOutputTokens;
+  };
+  assert.equal(await budget({ thinkingLevel: "minimal" }), 512);
+  assert.equal(await budget({ thinkingBudget: 0 }), 512);
+  assert.equal(await budget({ thinkingLevel: "low" }), 512 + 2048);
+  assert.equal(await budget(undefined), 512 + 4096);
+});

@@ -472,3 +472,67 @@ test("with Ultrafast off the stream's own transcript is used", async (t) => {
   assert.equal(ultrafastCalls, 0);
   assert.equal(completions[0].text, "live words");
 });
+
+test("each model gets the least thinking it accepts, and a refusal is retried once per model", async (t) => {
+  const { window, createManager } = await load(t, { geminiUltrafastModel: "gemini-3.8-flash" });
+  let calls = stubUltrafastIpc(window, { text: "Hi.", model: "m", truncated: false });
+  const manager = ultrafastManager(createManager);
+  await manager.processWithGeminiUltrafast(wav(), { durationSeconds: 3 });
+  assert.equal(calls[0].thinkingConfig.thinkingLevel, "low");
+
+  // The provider's own words reach the renderer only in the technical details.
+  calls = stubUltrafastIpc(window, (payload) =>
+    payload.thinkingConfig
+      ? {
+          error: "Gemini refused the request.",
+          code: "PROVIDER_BAD_REQUEST",
+          technicalDetails: { underlyingError: "Thinking level is not supported" },
+        }
+      : { text: "Hi.", model: "m", truncated: false }
+  );
+  await manager.processWithGeminiUltrafast(wav(), { durationSeconds: 3 });
+  assert.equal(calls.length, 2);
+  await manager.processWithGeminiUltrafast(wav(), { durationSeconds: 3 });
+  assert.equal(calls.length, 3, "the refused setting isn't sent again");
+});
+
+test("Esc ends an Ultrafast request at once and aborts it in the main process", async (t) => {
+  const { window, createManager } = await load(t);
+  const aborted = [];
+  let started;
+  const sent = new Promise((resolve) => (started = resolve));
+  window.electronAPI = {
+    ...window.electronAPI,
+    geminiUltrafastDictation: (payload) => {
+      started(payload.requestId);
+      return new Promise(() => {});
+    },
+    geminiUltrafastCancel: async (id) => aborted.push(id),
+  };
+  const manager = ultrafastManager(createManager);
+  const running = manager.processWithGeminiUltrafast(wav(), { durationSeconds: 3 });
+  const requestId = await sent;
+  manager._requestStreamingCancellation();
+  await assert.rejects(running, { name: "AbortError" });
+  assert.deepEqual(aborted, [requestId]);
+});
+
+test("an empty Ultrafast answer goes to the batch model only when the mic measured speech", async (t) => {
+  const { createManager } = await load(t);
+  for (const [gateState, expected] of [
+    [{ windowCount: 20, peakRms: 0.2, peakAmplitude: 0.5, speechWindowCount: 15 }, "From batch."],
+    [{ windowCount: 20, peakRms: 0.004, peakAmplitude: 0.01, speechWindowCount: 0 }, ""],
+  ]) {
+    const completions = [];
+    const manager = ultrafastManager(createManager);
+    Object.assign(manager, {
+      isProcessing: true,
+      _localSpeechGateState: gateState,
+      processWithGeminiUltrafast: async () => ({ success: true, text: "", model: "m" }),
+      processWithOpenAIAPI: async () => ({ success: true, text: "From batch." }),
+      onTranscriptionComplete: (result) => completions.push(result.text),
+    });
+    await manager.processAudio(wav(), { durationSeconds: 3 });
+    assert.deepEqual(completions, [expected]);
+  }
+});

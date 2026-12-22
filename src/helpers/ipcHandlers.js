@@ -5622,16 +5622,31 @@ class IPCHandlers {
 
     // Ultrafast mode: one generateContent request carries the audio and the
     // cleanup prompt, so the transcript comes back already cleaned up.
+    const ultrafastRequests = new Map();
     ipcMain.handle(
       "gemini-ultrafast-dictation",
-      serializeIpcError(async (event, payload) => {
-        return await runGeminiUltrafastDictation({
-          ...payload,
-          audioBuffer: Buffer.from(payload.audioBuffer),
-          apiKey: this.environmentManager.getGeminiKey(),
-        });
+      serializeIpcError(async (event, { requestId, ...payload }) => {
+        const controller = new AbortController();
+        if (requestId) ultrafastRequests.set(requestId, controller);
+        try {
+          return await runGeminiUltrafastDictation({
+            ...payload,
+            audioBuffer: Buffer.from(payload.audioBuffer),
+            apiKey: this.environmentManager.getGeminiKey(),
+            signal: controller.signal,
+          });
+        } finally {
+          if (requestId) ultrafastRequests.delete(requestId);
+        }
       })
     );
+
+    // Esc: the renderer has already moved on; this ends the upload.
+    ipcMain.handle("gemini-ultrafast-cancel", (_event, requestId) => {
+      const controller = ultrafastRequests.get(requestId);
+      controller?.abort();
+      return !!controller;
+    });
 
     // Sent when an Ultrafast dictation starts recording, so the connection is
     // open by the time the audio is ready.
@@ -13299,13 +13314,15 @@ class IPCHandlers {
       this.geminiStreaming?.finalize();
     });
 
-    ipcMain.handle("gemini-streaming-stop", async () => {
+    // `discard`: nobody wants the transcript (Ultrafast delivered, or Esc), so
+    // the socket closes without waiting for the last turn.
+    ipcMain.handle("gemini-streaming-stop", async (_event, { discard = false } = {}) => {
       try {
         const model = this.geminiStreaming?.currentModel || GEMINI_LIVE_MODEL;
         const audioBytesSent = this.geminiStreaming?.audioBytesSent || 0;
         let result = { text: "" };
         if (this.geminiStreaming) {
-          result = await this.geminiStreaming.disconnect(true);
+          result = await this.geminiStreaming.disconnect(!discard);
         }
 
         return { success: true, text: result?.text || "", model, audioBytesSent };

@@ -105,6 +105,10 @@ import SpaceSyncToastListener from "./notes/SpaceSyncToastListener";
 import SharedDictionaryArrivalToastListener from "./SharedDictionaryArrivalToastListener";
 import { syncService } from "../services/SyncService.js";
 import logger from "../utils/logger";
+import {
+  withUltrafastBatchProvider,
+  withUltrafastTranscription,
+} from "../helpers/ultrafastTranscription.js";
 import AcceptInvitationModal from "./AcceptInvitationModal";
 import JoinYourTeamModal from "./JoinYourTeamModal";
 import { useModalGate } from "../stores/modalGateStore";
@@ -786,7 +790,8 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const retryTranscription = useCallback(
     async (id: number, options?: { isRecover?: boolean }) => {
       try {
-        const s = getSettings();
+        // Ultrafast dictates on its own provider and key, so its retries do too.
+        const s = withUltrafastBatchProvider(withUltrafastTranscription(getSettings()));
         const managed = getManagedTranscriptionResolution();
         if (managed?.kind === "error") {
           toast({

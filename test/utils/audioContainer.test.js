@@ -184,3 +184,35 @@ test("trimSilence leaves a recording unchanged when there is little to gain or n
     assert.equal(trimSilence(input, RATE), input);
   }
 });
+
+test("trimSilence keeps a sentence that trails off in a noisy room", async () => {
+  const { trimSilence } = await import("../../src/utils/audioContainer.ts");
+  const room = (parts) => {
+    const out = signal(parts);
+    let seed = 11;
+    for (let i = 0; i < out.length; i++) {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      out[i] += 0.02 * ((seed / 2147483648) * 2 - 1);
+    }
+    return out;
+  };
+  // Room noise ~0.012 RMS; the last word is spoken at a quarter of the rest.
+  const trailing = room([
+    [2, 0],
+    [2, 0.2],
+    [1, 0.05],
+    [2, 0],
+  ]);
+  const trimmed = trimSilence(trailing, RATE);
+  const end = (trimmed.byteOffset / 4 + trimmed.length) / RATE;
+  assert.ok(end > 5.2, `ends at ${end}s`);
+  assert.ok(trimmed.length < trailing.length, "the silence still goes");
+
+  // Speech barely above the room: nothing is cut.
+  const mumbled = room([
+    [2, 0],
+    [2, 0.06],
+    [2, 0],
+  ]);
+  assert.equal(trimSilence(mumbled, RATE), mumbled);
+});

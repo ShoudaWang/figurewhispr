@@ -668,6 +668,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   proxyMistralTranscription: (data) => ipcRenderer.invoke("proxy-mistral-transcription", data),
   proxyGeminiTranscription: (data) => ipcRenderer.invoke("proxy-gemini-transcription", data),
   geminiUltrafastDictation: (data) => ipcRenderer.invoke("gemini-ultrafast-dictation", data),
+  geminiUltrafastCancel: (requestId) => ipcRenderer.invoke("gemini-ultrafast-cancel", requestId),
   geminiUltrafastPrewarm: (data) => ipcRenderer.invoke("gemini-ultrafast-prewarm", data),
   geminiUltrafastListModels: () => ipcRenderer.invoke("gemini-ultrafast-list-models"),
 
@@ -962,7 +963,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   geminiStreamingStart: (options) => ipcRenderer.invoke("gemini-streaming-start", options),
   geminiStreamingSend: (audioBuffer) => ipcRenderer.send("gemini-streaming-send", audioBuffer),
   geminiStreamingFinalize: () => ipcRenderer.send("gemini-streaming-finalize"),
-  geminiStreamingStop: () => ipcRenderer.invoke("gemini-streaming-stop"),
+  geminiStreamingStop: (options) => ipcRenderer.invoke("gemini-streaming-stop", options),
   geminiStreamingStatus: () => ipcRenderer.invoke("gemini-streaming-status"),
   onGeminiPartialTranscript: registerListener(
     "gemini-partial-transcript",
