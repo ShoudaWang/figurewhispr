@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, Cloud, CloudUpload, Flame, Gauge, Mic2, Trophy } from "./icons";
 import { useTranslation } from "react-i18next";
+import { ACCOUNTS_ENABLED } from "../config/accounts";
 import { useAuth } from "../hooks/useAuth";
 import { useHotkey } from "../hooks/useHotkey";
 import { useInsightsSyncOptIn } from "../hooks/useInsightsSyncOptIn";
@@ -507,17 +508,21 @@ export default function InsightsView({ onSignIn }: InsightsViewProps) {
     <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "flex min-h-full flex-col px-6 py-6")}>
       <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-1 flex-col">
         <div className="flex min-h-10 flex-wrap items-center justify-between gap-4">
-          <TabsList variant="pill">
-            <TabsTrigger value="usage" variant="pill">
-              {t("insights.yourUsage")}
-            </TabsTrigger>
-            <TabsTrigger value="leaderboard" variant="pill">
-              {t("insights.leaderboard.title")}
-            </TabsTrigger>
-          </TabsList>
+          {/* Leaderboards rank OpenWhispr accounts, so a build without them has only
+              the user's own usage and needs no tabs. */}
+          {ACCOUNTS_ENABLED && (
+            <TabsList variant="pill">
+              <TabsTrigger value="usage" variant="pill">
+                {t("insights.yourUsage")}
+              </TabsTrigger>
+              <TabsTrigger value="leaderboard" variant="pill">
+                {t("insights.leaderboard.title")}
+              </TabsTrigger>
+            </TabsList>
+          )}
 
           {activeTab === "usage" ? (
-            <div className="flex shrink-0 items-center gap-3">
+            <div className="ml-auto flex shrink-0 items-center gap-3">
               <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                 <Cloud size={13} />
                 {syncStatusLabel}
@@ -567,16 +572,18 @@ export default function InsightsView({ onSignIn }: InsightsViewProps) {
             </p>
           )}
         </TabsContent>
-        <TabsContent value="leaderboard" className="mt-0">
-          <Suspense fallback={isSignedIn ? <LeaderboardSkeleton /> : null}>
-            <LeaderboardView
-              enableInsightsSync={enableInsightsSync}
-              insightsSyncEnabled={insightsSyncEnabled}
-              onSignIn={onSignIn}
-              syncAllowedByPolicy={syncAllowedByPolicy}
-            />
-          </Suspense>
-        </TabsContent>
+        {ACCOUNTS_ENABLED && (
+          <TabsContent value="leaderboard" className="mt-0">
+            <Suspense fallback={isSignedIn ? <LeaderboardSkeleton /> : null}>
+              <LeaderboardView
+                enableInsightsSync={enableInsightsSync}
+                insightsSyncEnabled={insightsSyncEnabled}
+                onSignIn={onSignIn}
+                syncAllowedByPolicy={syncAllowedByPolicy}
+              />
+            </Suspense>
+          </TabsContent>
+        )}
       </Tabs>
       {optInDialog}
     </div>

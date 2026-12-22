@@ -4394,40 +4394,42 @@ EOF`,
                     />
                   </SettingsRow>
                 </SettingsPanelRow>
-                <SettingsPanelRow>
-                  <SettingsRow
-                    label={t("insights.leaderboard.title")}
-                    description={
-                      !isSignedIn
-                        ? t("settingsPage.privacy.leaderboardRequiresAccount")
-                        : leaderboardParticipationError === "read"
-                          ? t("insights.leaderboard.activationError")
-                          : leaderboardLeavePending
-                            ? t("insights.leaderboard.leavePending")
-                            : !insightsSyncAllowedByPolicy
-                              ? t("common.managedByOrg")
-                              : !effectiveDataRetentionEnabled
-                                ? t("settingsPage.privacy.leaderboardRequiresHistory")
-                                : t("settingsPage.privacy.leaderboardDescription")
-                    }
-                  >
-                    <Toggle
-                      checked={isSignedIn && leaderboardParticipationEnabled}
-                      disabled={
-                        !isSignedIn ||
-                        !leaderboardParticipationReady ||
-                        leaderboardPreferencePending ||
-                        leaderboardParticipationUpdating ||
-                        leaderboardParticipationError === "read" ||
-                        (!leaderboardParticipationEnabled &&
-                          (!effectiveDataRetentionEnabled ||
-                            !insightsSyncAllowedByPolicy ||
-                            (!insightsSyncEnabled && !canToggleInsightsSync)))
+                {ACCOUNTS_ENABLED && (
+                  <SettingsPanelRow>
+                    <SettingsRow
+                      label={t("insights.leaderboard.title")}
+                      description={
+                        !isSignedIn
+                          ? t("settingsPage.privacy.leaderboardRequiresAccount")
+                          : leaderboardParticipationError === "read"
+                            ? t("insights.leaderboard.activationError")
+                            : leaderboardLeavePending
+                              ? t("insights.leaderboard.leavePending")
+                              : !insightsSyncAllowedByPolicy
+                                ? t("common.managedByOrg")
+                                : !effectiveDataRetentionEnabled
+                                  ? t("settingsPage.privacy.leaderboardRequiresHistory")
+                                  : t("settingsPage.privacy.leaderboardDescription")
                       }
-                      onChange={(enabled) => void updateLeaderboardParticipation(enabled)}
-                    />
-                  </SettingsRow>
-                </SettingsPanelRow>
+                    >
+                      <Toggle
+                        checked={isSignedIn && leaderboardParticipationEnabled}
+                        disabled={
+                          !isSignedIn ||
+                          !leaderboardParticipationReady ||
+                          leaderboardPreferencePending ||
+                          leaderboardParticipationUpdating ||
+                          leaderboardParticipationError === "read" ||
+                          (!leaderboardParticipationEnabled &&
+                            (!effectiveDataRetentionEnabled ||
+                              !insightsSyncAllowedByPolicy ||
+                              (!insightsSyncEnabled && !canToggleInsightsSync)))
+                        }
+                        onChange={(enabled) => void updateLeaderboardParticipation(enabled)}
+                      />
+                    </SettingsRow>
+                  </SettingsPanelRow>
+                )}
                 <SettingsPanelRow>
                   <SettingsRow
                     label={t("settingsPage.privacy.usageAnalytics")}
@@ -5071,37 +5073,37 @@ EOF`,
                   />
                 )}
                 {!geminiUltrafastEnabled && (
-                <TranscriptionSection
-                  isSignedIn={isSignedIn ?? false}
-                  cloudTranscriptionMode={cloudTranscriptionMode}
-                  setCloudTranscriptionMode={setCloudTranscriptionMode}
-                  useLocalWhisper={useLocalWhisper}
-                  setUseLocalWhisper={setUseLocalWhisper}
-                  updateTranscriptionSettings={updateTranscriptionSettings}
-                  cloudTranscriptionProvider={cloudTranscriptionProvider}
-                  setCloudTranscriptionProvider={setCloudTranscriptionProvider}
-                  cloudTranscriptionModel={cloudTranscriptionModel}
-                  setCloudTranscriptionModel={setCloudTranscriptionModel}
-                  localTranscriptionProvider={localTranscriptionProvider}
-                  setLocalTranscriptionProvider={setLocalTranscriptionProvider}
-                  whisperModel={whisperModel}
-                  setWhisperModel={setWhisperModel}
-                  parakeetModel={parakeetModel}
-                  setParakeetModel={setParakeetModel}
-                  cohereModel={cohereModel}
-                  setCohereModel={setCohereModel}
-                  cloudTranscriptionBaseUrl={cloudTranscriptionBaseUrl}
-                  setCloudTranscriptionBaseUrl={setCloudTranscriptionBaseUrl}
-                  transcriptionMode={transcriptionMode}
-                  setTranscriptionMode={setTranscriptionMode}
-                  remoteTranscriptionUrl={remoteTranscriptionUrl}
-                  setRemoteTranscriptionUrl={setRemoteTranscriptionUrl}
-                  remoteTranscriptionModel={remoteTranscriptionModel}
-                  setRemoteTranscriptionModel={setRemoteTranscriptionModel}
-                  showTranscriptionPreview={showTranscriptionPreview}
-                  setShowTranscriptionPreview={setShowTranscriptionPreview}
-                  toast={toast}
-                />
+                  <TranscriptionSection
+                    isSignedIn={isSignedIn ?? false}
+                    cloudTranscriptionMode={cloudTranscriptionMode}
+                    setCloudTranscriptionMode={setCloudTranscriptionMode}
+                    useLocalWhisper={useLocalWhisper}
+                    setUseLocalWhisper={setUseLocalWhisper}
+                    updateTranscriptionSettings={updateTranscriptionSettings}
+                    cloudTranscriptionProvider={cloudTranscriptionProvider}
+                    setCloudTranscriptionProvider={setCloudTranscriptionProvider}
+                    cloudTranscriptionModel={cloudTranscriptionModel}
+                    setCloudTranscriptionModel={setCloudTranscriptionModel}
+                    localTranscriptionProvider={localTranscriptionProvider}
+                    setLocalTranscriptionProvider={setLocalTranscriptionProvider}
+                    whisperModel={whisperModel}
+                    setWhisperModel={setWhisperModel}
+                    parakeetModel={parakeetModel}
+                    setParakeetModel={setParakeetModel}
+                    cohereModel={cohereModel}
+                    setCohereModel={setCohereModel}
+                    cloudTranscriptionBaseUrl={cloudTranscriptionBaseUrl}
+                    setCloudTranscriptionBaseUrl={setCloudTranscriptionBaseUrl}
+                    transcriptionMode={transcriptionMode}
+                    setTranscriptionMode={setTranscriptionMode}
+                    remoteTranscriptionUrl={remoteTranscriptionUrl}
+                    setRemoteTranscriptionUrl={setRemoteTranscriptionUrl}
+                    remoteTranscriptionModel={remoteTranscriptionModel}
+                    setRemoteTranscriptionModel={setRemoteTranscriptionModel}
+                    showTranscriptionPreview={showTranscriptionPreview}
+                    setShowTranscriptionPreview={setShowTranscriptionPreview}
+                    toast={toast}
+                  />
                 )}
                 {!geminiUltrafastEnabled &&
                   transcriptionMode === "local" &&
