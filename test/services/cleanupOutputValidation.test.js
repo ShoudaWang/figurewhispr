@@ -149,6 +149,9 @@ test("cleanup validates completed provider output using the request's prompt set
     // The retry callback closes over this module-scope import (not a dynamic
     // `import()`), so it must be supplied as a global rather than via `require`.
     const { providerErrorToastProps } = await vite.ssrLoadModule("/utils/describeProviderError.ts");
+    const { withUltrafastBatchProvider, withUltrafastTranscription } = await vite.ssrLoadModule(
+      "/helpers/ultrafastTranscription.js"
+    );
     const toasts = [];
     let displayedRow;
     const retry = vm.runInNewContext(`${code}\nretry`, {
@@ -173,6 +176,8 @@ test("cleanup validates completed provider output using the request's prompt set
       toast: (value) => toasts.push(value),
       t: (key) => key,
       providerErrorToastProps,
+      withUltrafastBatchProvider,
+      withUltrafastTranscription,
     });
     await retry(row.id);
     assert.strictEqual(displayedRow, row);
