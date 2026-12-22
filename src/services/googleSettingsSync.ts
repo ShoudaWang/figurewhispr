@@ -4,38 +4,76 @@
 // this module decides what goes into the document and how it is applied.
 //
 // Settings persist in localStorage as raw strings, so the document carries
-// those raw strings: applying it is a plain write-back, after which the app
-// relaunches so every window rehydrates from the same values.
+// those raw strings. Each pass merges this device's values with the account's
+// against what both last agreed on (settingsSyncMerge.ts), so edits made on two
+// computers both survive. Applying a setting restarts the app, so every window
+// rehydrates from the same values; the dictionary, snippets and API keys take
+// effect without a restart.
 
+import { PROMPT_KIND_LIST } from "../config/prompts/registry";
 import { useSettingsStore } from "../stores/settingsStore";
 import type { GoogleAccountStatus } from "../types/electron";
 import logger from "../utils/logger";
+import {
+  isListSetting,
+  isReadableList,
+  mergeApiKeys,
+  mergeSettings,
+  sameSetting,
+  type HeldSettings,
+  type SettingsRecord,
+} from "../utils/settingsSyncMerge";
 
 const DOCUMENT_VERSION = 1;
 const UPLOAD_DEBOUNCE_MS = 5_000;
 const POLL_INTERVAL_MS = 15 * 60_000;
+/** How soon a restart held back by a recording, or by the user, is tried again. */
+const RESTART_RETRY_MS = 60_000;
+/** Right after launch a restart interrupts nothing, even with a window in front. */
+const LAUNCH_GRACE_MS = 30_000;
+const WRITE_ATTEMPTS = 3;
+const LOADED_AT = Date.now();
 
 // Local bookkeeping, never synced.
+const BOOKKEEPING_PREFIX = "googleSync";
 const AUTO_SYNC_KEY = "googleSyncEnabled";
 const INCLUDE_KEYS_KEY = "googleSyncIncludeApiKeys";
-const LAST_HASH_KEY = "googleSyncLastHash";
-const LAST_REMOTE_AT_KEY = "googleSyncLastRemoteAt";
 const LAST_SYNCED_AT_KEY = "googleSyncLastSyncedAt";
+const STATE_KEY = "googleSyncState";
+// Holds the account whose stored API keys the user asked to remove.
+const PURGE_KEYS_KEY = "googleSyncPurgeApiKeys";
+// Written by versions that replaced the whole document instead of merging.
+const LEGACY_REMOTE_AT_KEY = "googleSyncLastRemoteAt";
+const LEGACY_HASH_KEY = "googleSyncLastHash";
 
 // Settings stored outside the zustand store but still worth carrying over.
-const EXTRA_KEYS = ["agentName", "uiLanguage"];
+const EXTRA_KEYS = [
+  "agentName",
+  "uiLanguage",
+  ...PROMPT_KIND_LIST.map((kind) => `customPrompt.${kind}`),
+];
 
-// Device-specific or account-bound values that must not travel between machines.
+// What belongs to one computer (its microphones, its connected calendars, its
+// paths) or to the running app, and must not travel.
 const EXCLUDED_KEYS = new Set([
   "isSignedIn",
   "noteFilesPath",
   "noteFilesEnabled",
   "onboardingCompleted",
-  AUTO_SYNC_KEY,
-  INCLUDE_KEYS_KEY,
-  LAST_HASH_KEY,
-  LAST_REMOTE_AT_KEY,
-  LAST_SYNCED_AT_KEY,
+  "selectedMicDeviceId",
+  "selectedMicDeviceLabel",
+  "microphoneSelectionMode",
+  "preferBuiltInMic",
+  "gcalAccounts",
+  "gcalConnected",
+  "gcalEmail",
+  "mcalAccounts",
+  "mcalConnected",
+  "appleCalendarConnected",
+  "activeDictationKey",
+  "sharedDictionaryHints",
+  // The store's object; each prompt is stored under customPrompt.<kind>.
+  "customPrompts",
 ]);
 const SECRET_PATTERN = /(api.?key|secret|token|password|credential)/i;
 
@@ -56,8 +94,29 @@ export interface SettingsSyncDocument {
   version: number;
   updatedAt: number;
   deviceId: string;
-  settings: Record<string, string>;
-  apiKeys?: Record<string, string>;
+  settings: SettingsRecord;
+  apiKeys?: SettingsRecord;
+}
+
+/**
+ * What a pass did. "deferred": the account's settings are waiting for a restart
+ * the user is too busy for. "empty": nothing is stored to restore.
+ */
+export type SyncOutcome = "applied" | "uploaded" | "unchanged" | "deferred" | "empty";
+
+type SyncMode = "merge" | "upload" | "restore";
+
+/** What this device and one Google account last agreed on. */
+interface SyncState {
+  account: string;
+  settings: SettingsRecord;
+  /** Digests only: the keys themselves stay in the OS keychain. */
+  apiKeys: SettingsRecord;
+  held: HeldSettings;
+  /** Local values an account value is still waiting to replace. */
+  waiting: SettingsRecord;
+  /** Written for a restart, and checked after it for values startup changed. */
+  applied?: { at: number; settings: SettingsRecord };
 }
 
 type Bridge = NonNullable<NonNullable<Window["electronAPI"]>["googleAccount"]>;
@@ -66,12 +125,11 @@ function bridge(): Bridge | null {
   return window.electronAPI?.googleAccount ?? null;
 }
 
-function readFlag(key: string, fallback: boolean): boolean {
+function readLocal(key: string): string | null {
   try {
-    const value = localStorage.getItem(key);
-    return value === null ? fallback : value === "true";
+    return localStorage.getItem(key);
   } catch {
-    return fallback;
+    return null;
   }
 }
 
@@ -83,12 +141,61 @@ function writeLocal(key: string, value: string): void {
   }
 }
 
+function removeLocal(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // As above.
+  }
+}
+
+function readFlag(key: string, fallback: boolean): boolean {
+  const value = readLocal(key);
+  return value === null ? fallback : value === "true";
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+const stringsOf = (value: unknown): SettingsRecord =>
+  Object.fromEntries(
+    Object.entries(isRecord(value) ? value : {}).filter(([, entry]) => typeof entry === "string")
+  ) as SettingsRecord;
+
+function readState(): SyncState | null {
+  try {
+    const parsed: unknown = JSON.parse(readLocal(STATE_KEY) ?? "null");
+    if (!isRecord(parsed) || typeof parsed.account !== "string") return null;
+    const { applied } = parsed;
+    return {
+      account: parsed.account,
+      settings: stringsOf(parsed.settings),
+      apiKeys: stringsOf(parsed.apiKeys),
+      held: isRecord(parsed.held) ? (parsed.held as HeldSettings) : {},
+      waiting: stringsOf(parsed.waiting),
+      ...(isRecord(applied) && typeof applied.at === "number"
+        ? { applied: { at: applied.at, settings: stringsOf(applied.settings) } }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const isAutoSyncEnabled = () => readFlag(AUTO_SYNC_KEY, true);
 export const setAutoSyncEnabled = (value: boolean) => writeLocal(AUTO_SYNC_KEY, String(value));
 export const isApiKeySyncEnabled = () => readFlag(INCLUDE_KEYS_KEY, false);
-export const setApiKeySyncEnabled = (value: boolean) => writeLocal(INCLUDE_KEYS_KEY, String(value));
+
+/** Turning it off also removes the keys from the account, on the next sync. */
+export function setApiKeySyncEnabled(value: boolean): void {
+  const account = readState()?.account;
+  if (value) removeLocal(PURGE_KEYS_KEY);
+  else if (account !== undefined) writeLocal(PURGE_KEYS_KEY, account);
+  writeLocal(INCLUDE_KEYS_KEY, String(value));
+}
+
 export function getLastSyncedAt(): number | null {
-  const raw = Number(localStorage.getItem(LAST_SYNCED_AT_KEY));
+  const raw = Number(readLocal(LAST_SYNCED_AT_KEY));
   return Number.isFinite(raw) && raw > 0 ? raw : null;
 }
 
@@ -100,18 +207,18 @@ function syncableKeys(): string[] {
   );
 }
 
-function snapshotSettings(): Record<string, string> {
-  const settings: Record<string, string> = {};
+function snapshotSettings(): SettingsRecord {
+  const settings: SettingsRecord = {};
   for (const key of syncableKeys()) {
-    const value = localStorage.getItem(key);
+    const value = readLocal(key);
     if (value !== null) settings[key] = value;
   }
   return settings;
 }
 
-async function snapshotApiKeys(): Promise<Record<string, string>> {
+async function snapshotApiKeys(): Promise<SettingsRecord> {
   const api = window.electronAPI as unknown as Record<string, () => Promise<string | null>>;
-  const keys: Record<string, string> = {};
+  const keys: SettingsRecord = {};
   for (const [getter] of API_KEY_BRIDGES) {
     try {
       const value = await api?.[getter]?.();
@@ -123,166 +230,303 @@ async function snapshotApiKeys(): Promise<Record<string, string>> {
   return keys;
 }
 
-// Stable string for change detection (key order independent).
-function stableHash(settings: Record<string, string>, apiKeys?: Record<string, string>): string {
-  const ordered = (record: Record<string, string>) =>
-    Object.keys(record)
-      .sort()
-      .map((key) => [key, record[key]]);
-  const text = JSON.stringify([ordered(settings), apiKeys ? ordered(apiKeys) : null]);
-  let hash = 5381;
-  for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
-  return `${text.length}:${hash >>> 0}`;
+async function digest(value: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function buildLocalDocument(): Promise<SettingsSyncDocument> {
-  const settings = snapshotSettings();
-  const apiKeys = isApiKeySyncEnabled() ? await snapshotApiKeys() : undefined;
-  const deviceResult = await bridge()?.getDeviceId();
-  return {
-    version: DOCUMENT_VERSION,
-    updatedAt: Date.now(),
-    deviceId: deviceResult?.success ? deviceResult.data : "unknown",
-    settings,
-    ...(apiKeys ? { apiKeys } : {}),
-  };
+async function digestAll(keys: SettingsRecord): Promise<SettingsRecord> {
+  const entries = Object.entries(keys).map(async ([name, value]) => [name, await digest(value)]);
+  return Object.fromEntries(await Promise.all(entries)) as SettingsRecord;
 }
 
 function isDocument(value: unknown): value is SettingsSyncDocument {
-  if (!value || typeof value !== "object") return false;
-  const doc = value as SettingsSyncDocument;
   return (
-    typeof doc.version === "number" &&
-    typeof doc.updatedAt === "number" &&
-    !!doc.settings &&
-    typeof doc.settings === "object"
+    isRecord(value) &&
+    typeof value.version === "number" &&
+    typeof value.updatedAt === "number" &&
+    isRecord(value.settings)
   );
 }
 
 export async function getStatus(): Promise<GoogleAccountStatus | null> {
   const result = await bridge()?.getStatus();
-  return result?.success ? result.data : null;
+  return result?.success ? (result.data ?? null) : null;
 }
 
-/** Uploads this device's settings, replacing what is stored in the Google account. */
-export async function uploadSettings(): Promise<void> {
+function resultError(result: { error?: string; code?: string | null }): Error {
+  return Object.assign(new Error(result.error ?? "Google settings sync failed"), {
+    code: result.code ?? null,
+  });
+}
+
+/**
+ * This device's agreed values for `account`, or null when it has none: a first
+ * sync, or a different Google account than last time.
+ */
+async function stateFor(
+  account: string,
+  remote: SettingsSyncDocument | null
+): Promise<SyncState | null> {
+  const state = readState();
+  if (state) return state.account === account ? state : null;
+  // The version before merging kept only the time of the copy it last synced.
+  // If that copy is still the stored one, both sides agreed on it.
+  if (remote && Number(readLocal(LEGACY_REMOTE_AT_KEY)) === remote.updatedAt) {
+    return {
+      account,
+      settings: stringsOf(remote.settings),
+      apiKeys: await digestAll(stringsOf(remote.apiKeys)),
+      held: {},
+      waiting: {},
+    };
+  }
+  return null;
+}
+
+/** After the restart: values startup didn't keep are held (HeldSettings). */
+function checkApplied(state: SyncState, local: SettingsRecord): SyncState {
+  const { applied, ...rest } = state;
+  if (!applied) return state;
+  const held = { ...rest.held };
+  for (const [key, value] of Object.entries(applied.settings)) {
+    if (!sameSetting(key, local[key], value))
+      held[key] = { local: local[key] ?? null, remote: value };
+  }
+  return { ...rest, held };
+}
+
+// A time still to come was written before the clock went back, by an earlier run.
+const isRestartPending = (state: SyncState | null) =>
+  state?.applied !== undefined && state.applied.at >= LOADED_AT && state.applied.at <= Date.now();
+
+/** Takes effect at once: other windows follow the storage event. */
+async function applyList(key: string, value: string): Promise<void> {
+  const items = JSON.parse(value);
+  const store = useSettingsStore.getState();
+  // SQLite is the source of truth for both lists, so it is written first.
+  if (key === "snippets") {
+    await window.electronAPI?.setSnippets?.(items);
+    store.applySnippetsFromExternal(items);
+  } else {
+    await window.electronAPI?.setDictionary?.(items);
+    store.applyCustomDictionaryFromExternal(items);
+  }
+}
+
+async function applyApiKeys(keys: SettingsRecord): Promise<void> {
+  const api = window.electronAPI as unknown as Record<string, (v: string) => Promise<unknown>>;
+  for (const [getter, saver] of API_KEY_BRIDGES) {
+    if (keys[getter]?.trim()) await api?.[saver]?.(keys[getter]);
+  }
+}
+
+/** Whether the app may restart now. Only a sync the user started ignores focus. */
+async function mayRestart(automatic: boolean): Promise<boolean> {
+  const activity = await bridge()?.getActivity?.();
+  if (activity?.busy) return false;
+  return !automatic || !activity?.focused || Date.now() - LOADED_AT < LAUNCH_GRACE_MS;
+}
+
+async function reconcile(mode: SyncMode, automatic: boolean): Promise<SyncOutcome> {
   const api = bridge();
   if (!api) throw new Error("Google account bridge unavailable");
-  const doc = await buildLocalDocument();
-  const result = await api.writeSettings(doc);
-  if (!result.success) throw new Error(result.error);
-  writeLocal(LAST_HASH_KEY, stableHash(doc.settings, doc.apiKeys));
-  writeLocal(LAST_REMOTE_AT_KEY, String(doc.updatedAt));
-  writeLocal(LAST_SYNCED_AT_KEY, String(Date.now()));
-  logger.info("Settings uploaded to Google", { keys: Object.keys(doc.settings).length }, "sync");
-}
-
-async function fetchRemote(): Promise<SettingsSyncDocument | null> {
-  const api = bridge();
-  if (!api) return null;
-  const result = await api.readSettings();
-  if (!result.success) throw new Error(result.error);
-  return isDocument(result.data) ? result.data : null;
-}
-
-async function applyDocument(doc: SettingsSyncDocument): Promise<number> {
-  const allowed = new Set(syncableKeys());
-  let changed = 0;
-  for (const [key, value] of Object.entries(doc.settings)) {
-    if (!allowed.has(key) || typeof value !== "string") continue;
-    if (localStorage.getItem(key) !== value) {
-      writeLocal(key, value);
-      changed++;
-    }
-  }
-  // The dictionary also lives in SQLite; write it through the store so both agree.
-  const dictionary = doc.settings.customDictionary;
-  if (typeof dictionary === "string") {
-    try {
-      const words = JSON.parse(dictionary);
-      if (Array.isArray(words)) {
-        useSettingsStore.getState().setCustomDictionary(words.filter((w) => typeof w === "string"));
-      }
-    } catch {
-      // Malformed entry: keep the local dictionary.
-    }
-  }
-  if (doc.apiKeys && isApiKeySyncEnabled()) {
-    const api = window.electronAPI as unknown as Record<string, (v: string) => Promise<unknown>>;
-    for (const [getter, saver] of API_KEY_BRIDGES) {
-      const value = doc.apiKeys[getter];
-      if (typeof value === "string" && value.trim()) {
-        try {
-          await api?.[saver]?.(value);
-          changed++;
-        } catch {
-          // Leave that key as it was.
-        }
-      }
-    }
-  }
-  // Hash what this device now holds, the same way syncNow does, so the next
-  // pass sees no local change.
-  writeLocal(
-    LAST_HASH_KEY,
-    stableHash(snapshotSettings(), isApiKeySyncEnabled() ? await snapshotApiKeys() : undefined)
-  );
-  writeLocal(LAST_REMOTE_AT_KEY, String(doc.updatedAt));
-  writeLocal(LAST_SYNCED_AT_KEY, String(Date.now()));
-  return changed;
-}
-
-/**
- * Replaces local settings with the copy stored in the Google account and
- * relaunches so every window picks them up. Returns false when nothing is stored.
- */
-export async function restoreSettings({ relaunch = true } = {}): Promise<boolean> {
-  const doc = await fetchRemote();
-  if (!doc) return false;
-  const changed = await applyDocument(doc);
-  logger.info("Settings restored from Google", { changed }, "sync");
-  if (changed > 0 && relaunch) await window.electronAPI?.relaunchApp?.();
-  return true;
-}
-
-/**
- * One reconciliation pass: a newer copy from another device is applied (and the
- * app relaunched); otherwise local changes since the last pass are uploaded.
- */
-export async function syncNow(): Promise<"applied" | "uploaded" | "unchanged"> {
   const status = await getStatus();
   if (!status?.signedIn) return "unchanged";
+  const account = (status.email ?? "").toLowerCase();
+  // Values just written are for the restarted app; nothing may touch them before.
+  if (isRestartPending(readState())) return "unchanged";
 
-  const remote = await fetchRemote();
-  const lastRemoteAt = Number(localStorage.getItem(LAST_REMOTE_AT_KEY)) || 0;
-  const localHash = stableHash(
-    snapshotSettings(),
-    isApiKeySyncEnabled() ? await snapshotApiKeys() : undefined
-  );
-  const localChanged = localHash !== localStorage.getItem(LAST_HASH_KEY);
+  for (let attempt = 1; ; attempt++) {
+    const read = await api.readSettings();
+    if (!read.success) throw resultError(read);
+    const { document, revision } = read.data ?? { document: null, revision: null };
+    const remote = isDocument(document) ? document : null;
+    if (mode === "restore" && !remote) return "empty";
 
-  const deviceResult = await bridge()?.getDeviceId();
-  const thisDevice = deviceResult?.success ? deviceResult.data : null;
-  if (remote && remote.updatedAt > lastRemoteAt && remote.deviceId !== thisDevice) {
-    // Another device saved since we last looked. Its copy wins unless this
-    // device has unsynced edits *and* has synced before (first sign-in on a new
-    // machine always takes the account's settings).
-    if (!localChanged || lastRemoteAt === 0) {
-      const changed = await applyDocument(remote);
-      if (changed > 0) {
-        logger.info("Applied newer settings from Google", { changed }, "sync");
-        await window.electronAPI?.relaunchApp?.();
-        return "applied";
-      }
-      return "unchanged";
+    const syncable = new Set(syncableKeys());
+    const local = snapshotSettings();
+    const found = await stateFor(account, remote);
+    const state = found && checkApplied(found, local);
+
+    // Keys this version doesn't know stay in the document; ones it knows not
+    // to sync (an older version wrote them) are dropped with the next write.
+    const remoteSettings = stringsOf(remote?.settings);
+    const known: SettingsRecord = {};
+    const unknown: SettingsRecord = {};
+    for (const [key, value] of Object.entries(remoteSettings)) {
+      if (syncable.has(key)) known[key] = value;
+      else if (!EXCLUDED_KEYS.has(key) && !SECRET_PATTERN.test(key)) unknown[key] = value;
     }
+    // Restoring forgets what was agreed, so the account wins; uploading treats
+    // the account's copy as agreed, so this device does.
+    const base = { merge: state?.settings ?? {}, upload: known, restore: {} }[mode];
+    const plan = mergeSettings({
+      local,
+      remote: known,
+      base,
+      held: mode === "merge" ? (state?.held ?? {}) : {},
+    });
+    if (mode === "restore") {
+      // Lists too: "restore" replaces them rather than adding to them.
+      for (const key of Object.keys(known).filter((name) => isReadableList(name, known[name]))) {
+        plan.merged[key] = known[key];
+        if (sameSetting(key, local[key], known[key])) delete plan.apply[key];
+        else plan.apply[key] = known[key];
+      }
+    }
+
+    const remoteKeys = stringsOf(remote?.apiKeys);
+    const includeKeys = isApiKeySyncEnabled();
+    const purgeKeys = !includeKeys && readLocal(PURGE_KEYS_KEY) === account;
+    let keyPlan = { merged: purgeKeys ? {} : remoteKeys, apply: {} as SettingsRecord };
+    if (includeKeys) {
+      const localKeys = await snapshotApiKeys();
+      const localDigests = await digestAll(localKeys);
+      const remoteDigests = await digestAll(remoteKeys);
+      keyPlan = mergeApiKeys({
+        local: localKeys,
+        remote: remoteKeys,
+        agreed: { merge: state?.apiKeys ?? {}, upload: remoteDigests, restore: {} }[mode],
+        localDigests,
+        remoteDigests,
+      });
+    }
+
+    const differs =
+      !remote ||
+      Object.keys(plan.merged).some((key) => !sameSetting(key, plan.merged[key], known[key])) ||
+      JSON.stringify(Object.entries(keyPlan.merged).sort()) !==
+        JSON.stringify(Object.entries(remoteKeys).sort());
+    const uploads = mode === "upload" || (mode === "merge" && differs);
+    if (uploads) {
+      const deviceResult = await api.getDeviceId();
+      const next: SettingsSyncDocument = {
+        version: Math.max(DOCUMENT_VERSION, remote?.version ?? 0),
+        updatedAt: Date.now(),
+        deviceId: deviceResult.data ?? "unknown",
+        settings: { ...unknown, ...plan.merged },
+        ...(Object.keys(keyPlan.merged).length > 0 ? { apiKeys: keyPlan.merged } : {}),
+      };
+      const written = await api.writeSettings({ document: next, revision });
+      if (!written.success) {
+        // Another device saved in between: merge with what it wrote.
+        if (written.code === "CONFLICT" && attempt < WRITE_ATTEMPTS) continue;
+        throw resultError(written);
+      }
+      logger.info("Settings uploaded to Google", { keys: Object.keys(plan.merged).length }, "sync");
+    }
+
+    if (purgeKeys && mode !== "restore") removeLocal(PURGE_KEYS_KEY);
+    return finish({ mode, automatic, account, state, local, plan, keyPlan, uploads, includeKeys });
   }
-  if (localChanged || !remote) {
-    await uploadSettings();
-    return "uploaded";
+}
+
+/** Applies what the merge brought in and records what both sides now agree on. */
+async function finish({
+  mode,
+  automatic,
+  account,
+  state,
+  local,
+  plan,
+  keyPlan,
+  uploads,
+  includeKeys,
+}: {
+  mode: SyncMode;
+  automatic: boolean;
+  account: string;
+  state: SyncState | null;
+  local: SettingsRecord;
+  plan: ReturnType<typeof mergeSettings>;
+  keyPlan: ReturnType<typeof mergeApiKeys>;
+  uploads: boolean;
+  includeKeys: boolean;
+}): Promise<SyncOutcome> {
+  // A setting the user changed while Google answered is merged by the next pass.
+  const wanted = Object.keys(plan.apply).filter((key) => readLocal(key) === (local[key] ?? null));
+  const lists = wanted.filter(isListSetting);
+  let restarting = wanted.filter((key) => !isListSetting(key));
+  const deferred = restarting.length > 0 && !(await mayRestart(automatic));
+  // Restoring is all or nothing: half a restore would sync back as an edit.
+  if (deferred && mode === "restore") return "deferred";
+  if (deferred) restarting = [];
+
+  for (const key of lists) await applyList(key, plan.apply[key]);
+  if (Object.keys(keyPlan.apply).length > 0) await applyApiKeys(keyPlan.apply);
+
+  const done = new Set([...lists, ...restarting]);
+  const settings = { ...plan.merged };
+  const waiting: SettingsRecord = {};
+  for (const key of Object.keys(plan.apply)) {
+    if (done.has(key)) continue;
+    // Not agreed on yet: the next pass merges it against the same base.
+    const before = plan.bases[key];
+    if (before === undefined) delete settings[key];
+    else settings[key] = before;
+    if (local[key] !== undefined) waiting[key] = local[key];
   }
+  const startup = Object.fromEntries(restarting.map((key) => [key, plan.apply[key]]));
+  const next: SyncState = {
+    account,
+    settings,
+    apiKeys: includeKeys ? await digestAll(keyPlan.merged) : (state?.apiKeys ?? {}),
+    held: plan.held,
+    waiting,
+    ...(restarting.length > 0 ? { applied: { at: Date.now(), settings: startup } } : {}),
+  };
+  // Startup reads some of these from main's own file and would put the old
+  // value back into localStorage.
+  if (restarting.length > 0) await bridge()?.saveStartupSettings?.(startup);
+  for (const key of restarting) writeLocal(key, plan.apply[key]);
+  writeLocal(STATE_KEY, JSON.stringify(next));
+  removeLocal(LEGACY_HASH_KEY);
+  removeLocal(LEGACY_REMOTE_AT_KEY);
   writeLocal(LAST_SYNCED_AT_KEY, String(Date.now()));
-  return "unchanged";
+
+  if (restarting.length > 0) {
+    logger.info("Applied settings from Google; restarting", { changed: done.size }, "sync");
+    await window.electronAPI?.relaunchApp?.();
+    return "applied";
+  }
+  if (deferred) return "deferred";
+  if (lists.length > 0 || Object.keys(keyPlan.apply).length > 0) return "applied";
+  return uploads ? "uploaded" : "unchanged";
+}
+
+/** One pass at a time across windows: the control panel and auto sync both run them. */
+async function exclusively<T>(run: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  return locks ? await locks.request("google-settings-sync", run) : run();
+}
+
+/** Uploads this device's settings, over whatever the Google account holds for them. */
+export const uploadSettings = (): Promise<SyncOutcome> =>
+  exclusively(() => reconcile("upload", false));
+
+/** Replaces local settings with the account's copy, restarting when one needs it. */
+export const restoreSettings = (): Promise<SyncOutcome> =>
+  exclusively(() => reconcile("restore", false));
+
+/** Merges this device's settings with the account's, both ways. */
+export const syncNow = ({ automatic = false } = {}): Promise<SyncOutcome> =>
+  exclusively(() => reconcile("merge", automatic));
+
+/** Whether this device holds something the account hasn't seen, without asking Google. */
+async function hasLocalChanges(): Promise<boolean> {
+  const state = readState();
+  if (!state) return true;
+  if (state.applied) return !isRestartPending(state);
+  if (readLocal(PURGE_KEYS_KEY) === state.account) return true;
+  const changed = Object.entries(snapshotSettings()).some(([key, value]) => {
+    if (sameSetting(key, value, state.settings[key])) return false;
+    if (state.held[key] && sameSetting(key, value, state.held[key].local)) return false;
+    return !sameSetting(key, value, state.waiting[key]);
+  });
+  if (changed || !isApiKeySyncEnabled()) return changed;
+  const digests = await digestAll(await snapshotApiKeys());
+  return Object.keys(digests).some((name) => digests[name] !== state.apiKeys[name]);
 }
 
 /** Starts background sync; returns a stop function. Runs in one window only. */
@@ -292,28 +536,42 @@ export function startGoogleSettingsAutoSync(): () => void {
 
   let disposed = false;
   let uploadTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
+  let again = false;
+  let askGoogle = false;
 
   const run = async (onlyIfChanged = false) => {
-    if (disposed || running || !isAutoSyncEnabled()) return;
+    if (disposed || !isAutoSyncEnabled()) return;
+    if (running) {
+      again = true;
+      return;
+    }
     running = true;
     try {
-      if (onlyIfChanged) {
-        const hash = stableHash(
-          snapshotSettings(),
-          isApiKeySyncEnabled() ? await snapshotApiKeys() : undefined
-        );
-        if (hash === localStorage.getItem(LAST_HASH_KEY)) return;
+      if (onlyIfChanged && !askGoogle && !(await hasLocalChanges())) return;
+      askGoogle = false;
+      const outcome = await syncNow({ automatic: true });
+      if (outcome === "deferred" && !retryTimer) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void run();
+        }, RESTART_RETRY_MS);
       }
-      await syncNow();
     } catch (error) {
       logger.warn("Google settings sync failed", { error: (error as Error).message }, "sync");
     } finally {
       running = false;
+      // Something changed during the pass: look again rather than lose it.
+      if (again) {
+        again = false;
+        scheduleUpload();
+      }
     }
   };
 
   const scheduleUpload = () => {
+    if (disposed) return;
     if (uploadTimer) clearTimeout(uploadTimer);
     uploadTimer = setTimeout(() => {
       uploadTimer = null;
@@ -325,9 +583,14 @@ export function startGoogleSettingsAutoSync(): () => void {
   // panel arrive as storage events.
   const unsubscribeStore = useSettingsStore.subscribe(scheduleUpload);
   const onStorage = (event: StorageEvent) => {
-    if (event.key && !EXCLUDED_KEYS.has(event.key) && !event.key.startsWith("googleSync")) {
-      scheduleUpload();
+    if (!event.key || EXCLUDED_KEYS.has(event.key)) return;
+    // Of the sync's own keys, only its switches ask for a pass, and turning one
+    // on may bring in what the account already has.
+    if (event.key.startsWith(BOOKKEEPING_PREFIX)) {
+      if (event.key !== INCLUDE_KEYS_KEY && event.key !== AUTO_SYNC_KEY) return;
+      askGoogle = true;
     }
+    scheduleUpload();
   };
   window.addEventListener("storage", onStorage);
   const unsubscribeStatus = api.onStatusChanged((status) => {
@@ -339,6 +602,7 @@ export function startGoogleSettingsAutoSync(): () => void {
   return () => {
     disposed = true;
     if (uploadTimer) clearTimeout(uploadTimer);
+    if (retryTimer) clearTimeout(retryTimer);
     clearTimeout(initial);
     clearInterval(poll);
     unsubscribeStore();

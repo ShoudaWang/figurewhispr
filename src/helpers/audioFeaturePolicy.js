@@ -128,6 +128,8 @@ function createAudioFeaturePolicy({
     failure,
     activeFailure,
     refreshOnRefusal,
+    // A recording or file is being transcribed.
+    hasJobs: () => jobs.size > 0,
     // Starts made in main (hotkey, tray, calendar) can arrive before the first
     // policy broadcast; fetch it then rather than refuse on a policy that never
     // loaded. A failed fetch still fails closed without reporting a block.

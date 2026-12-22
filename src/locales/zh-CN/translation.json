@@ -104,6 +104,10 @@
     }
   },
   "startup": {
+    "importFailed": {
+      "title": "无法复制 OpenWhispr 的设置",
+      "body": "FigureWhispr 尝试从 OpenWhispr 复制你的设置和历史记录，但未能完成。OpenWhispr 中的内容没有任何改动。\n\n请关闭 OpenWhispr，确认磁盘有可用空间，然后重新打开 FigureWhispr。如果第二次仍然失败，FigureWhispr 将不复制这些数据直接启动。"
+    },
     "error": {
       "title": "FigureWhispr 启动错误",
       "message": "应用启动失败：\n\n{{error}}\n\n请反馈此问题。"
@@ -6238,6 +6242,9 @@
     "restoredTitle": "Settings restored from your Google account",
     "upToDateTitle": "Settings are up to date",
     "nothingStoredTitle": "No settings are stored in this Google account yet",
+    "deferredTitle": "设置正在等待重启",
+    "deferredDescription": "FigureWhispr 正在录音或转写。请在完成后再次同步。",
+    "reconnectDescription": "Google 已终止 {{email}} 的登录，设置已停止同步。请重新登录以继续。",
     "client": {
       "title": "Google OAuth client",
       "description": "Create an OAuth client of type \"Desktop app\" in your Google Cloud project (enable the Google Drive API), then paste its client ID and secret here.",

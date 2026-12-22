@@ -5601,6 +5601,10 @@
     }
   },
   "startup": {
+    "importFailed": {
+      "title": "تعذّر نسخ إعدادات OpenWhispr",
+      "body": "حاول FigureWhispr نسخ إعداداتك وسجلّك من OpenWhispr، لكن النسخ لم يكتمل. لم يتغير أي شيء في OpenWhispr.\n\nأغلق OpenWhispr وتأكد من وجود مساحة خالية على القرص، ثم افتح FigureWhispr مرة أخرى. إذا فشل النسخ مرة ثانية، فسيبدأ FigureWhispr بدونه."
+    },
     "error": {
       "title": "خطأ في بدء تشغيل FigureWhispr",
       "message": "فشل في بدء تشغيل التطبيق:\n\n{{error}}\n\nيرجى الإبلاغ عن هذه المشكلة."
@@ -6672,6 +6676,9 @@
     "restoredTitle": "Settings restored from your Google account",
     "upToDateTitle": "Settings are up to date",
     "nothingStoredTitle": "No settings are stored in this Google account yet",
+    "deferredTitle": "إعداداتك بانتظار إعادة التشغيل",
+    "deferredDescription": "يقوم FigureWhispr بالتسجيل أو التفريغ النصي الآن. أعد المزامنة عند انتهائه.",
+    "reconnectDescription": "أنهت Google تسجيل الدخول لحساب {{email}}، لذلك توقفت مزامنة الإعدادات. سجّل الدخول مرة أخرى لاستئنافها.",
     "client": {
       "title": "Google OAuth client",
       "description": "Create an OAuth client of type \"Desktop app\" in your Google Cloud project (enable the Google Drive API), then paste its client ID and secret here.",

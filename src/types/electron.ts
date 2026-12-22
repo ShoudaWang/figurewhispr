@@ -88,6 +88,8 @@ export interface GoogleAccountStatus {
   configured: boolean;
   clientSource: "settings" | "environment" | "none";
   signedIn: boolean;
+  /** Google ended the login; signing in again resumes the sync. */
+  needsReconnect: boolean;
   email: string | null;
   name: string | null;
   picture: string | null;
@@ -112,9 +114,17 @@ export interface GoogleAccountBridge {
   signIn: () => Promise<GoogleAccountResult<GoogleAccountStatus>>;
   cancelSignIn: () => Promise<GoogleAccountResult<void>>;
   signOut: () => Promise<GoogleAccountResult<GoogleAccountStatus>>;
-  readSettings: () => Promise<GoogleAccountResult<unknown>>;
-  writeSettings: (document: unknown) => Promise<GoogleAccountResult<{ success: boolean }>>;
+  readSettings: () => Promise<GoogleAccountResult<{ document: unknown; revision: string | null }>>;
+  /** Fails with code CONFLICT when the stored copy is no longer `revision`. */
+  writeSettings: (payload: {
+    document: unknown;
+    revision: string | null;
+  }) => Promise<GoogleAccountResult<{ success: boolean }>>;
   getDeviceId: () => Promise<GoogleAccountResult<string>>;
+  /** Whether a restart now would cut off a recording, or pull a window from under the user. */
+  getActivity: () => Promise<{ busy: boolean; focused: boolean }>;
+  /** Saves settings the main process reads at startup, for the restart that follows. */
+  saveStartupSettings: (settings: Record<string, string>) => Promise<{ success: boolean }>;
   onStatusChanged: (callback: (status: GoogleAccountStatus) => void) => () => void;
 }
 

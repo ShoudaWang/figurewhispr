@@ -485,6 +485,37 @@ class EnvironmentManager {
     return { ...result, language: normalized };
   }
 
+  /**
+   * Saves settings that startup reads from here rather than from localStorage,
+   * without registering or applying them: the caller restarts the app. Keys are
+   * the renderer's setting names; ones not listed are ignored.
+   */
+  async saveStartupSettings(settings) {
+    const savers = {
+      dictationKey: (value) => this.saveDictationKey(value),
+      voiceAgentKey: (value) => this.saveVoiceAgentKey(value),
+      translationKey: (value) => this.saveTranslationKey(value),
+      meetingKey: (value) => this.saveMeetingKey(value),
+      activationMode: (value) => this.saveActivationMode(value),
+      uiLanguage: (value) => this.saveUiLanguage(value),
+      floatingIconAutoHide: (value) => this.saveFloatingIconAutoHide(value === "true"),
+      startMinimized: (value) => this.saveStartMinimized(value === "true"),
+      panelStartPosition: (value) => this.savePanelStartPosition(value),
+      bedrockRegion: (value) => this.saveBedrockRegion(value),
+      bedrockProfile: (value) => this.saveBedrockProfile(value),
+      azureEndpoint: (value) => this.saveAzureEndpoint(value),
+      azureDeploymentName: (value) => this.saveAzureDeployment(value),
+      azureApiVersion: (value) => this.saveAzureApiVersion(value),
+      vertexProject: (value) => this.saveVertexProject(value),
+      vertexLocation: (value) => this.saveVertexLocation(value),
+    };
+    for (const [key, save] of Object.entries(savers)) {
+      if (typeof settings?.[key] === "string") save(settings[key]);
+    }
+    await this.saveAllKeysToEnvFile();
+    return { success: true };
+  }
+
   async saveAllKeysToEnvFile() {
     const envPath = path.join(app.getPath("userData"), ".env");
     await this._writeEnvFileAtomic(envPath);

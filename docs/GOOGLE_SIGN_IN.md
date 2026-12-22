@@ -15,12 +15,30 @@ computers.
   Google Drive's hidden **app data folder** (scope `drive.appdata`). Only this
   OAuth client can read it, and it doesn't appear in your Drive file list.
 - What syncs: every preference in Settings (models, providers, prompts,
-  dictionary, hotkeys, tone, agent name, UI language). What doesn't: per-device
-  paths, onboarding state, and your API keys, unless you turn on
-  **Include API keys**.
-- When another computer saved newer settings, FigureWhispr applies them and
-  restarts so every window picks them up. Local edits upload about 5 seconds
-  after you make them. If both sides changed, the most recent save wins.
+  dictionary, snippets, hotkeys, tone, agent name, UI language). What doesn't:
+  what belongs to one computer (microphone, connected calendars, note folder),
+  onboarding state, and your API keys, unless you turn on **Include API keys**.
+- Local edits upload about 5 seconds after you make them, and every pass (at
+  launch, after an edit, every 15 minutes) merges both ways. FigureWhispr
+  remembers what this computer and the account last agreed on, so it can tell
+  which side changed each setting. If both changed the same one, the computer
+  that syncs last keeps its value; dictionary words and snippets are merged one
+  by one. On the first sync with an account, the account's settings win and
+  both word lists are combined.
+- Words, snippets and API keys from another computer apply at once. Other
+  settings need a restart, which waits until nothing is being recorded or
+  transcribed and no FigureWhispr window is in use. **Sync now** and **Restore
+  from Google** restart right away unless something is recording.
+- A setting this computer can't use (a hotkey another app has taken) stays as it
+  was, here and in the account, until you change it on either side.
+- **Include API keys** never replaces a stored key with an empty one. Turning it
+  off removes the keys from the account on the next sync; another computer that
+  still has it on puts its own back.
+- **Reset app data** signs out of Google first, so your saved settings are kept.
+  Sign in again to get them back. While a stock OpenWhispr profile exists on
+  the computer, a reset leaves the downloaded models, which both apps share.
+- If Google ends the sign-in (access revoked, password changed), Settings →
+  Account says so and syncing stops until you sign in again.
 
 ## One-time setup: create an OAuth client
 
@@ -65,7 +83,10 @@ Cloud project:
    only.
 
 Calendar has its own consent and tokens, so it can use a different Google
-account than settings sync, and disconnecting it doesn't sign you out.
+account than settings sync, and disconnecting it doesn't sign you out. Signing
+out of settings sync keeps Calendar connected too: when both use the same
+Google account, the access they share stays listed in your Google account until
+you remove it there.
 Without any Google client, the Home page's "Connect your calendar" card and the
 Google Calendar row stay hidden. Microsoft Calendar needs
 `MICROSOFT_CALENDAR_CLIENT_ID`, which only OpenWhispr's builds ship, so it's
@@ -89,8 +110,14 @@ FigureWhispr installs as its own app (`ai.figure.figurewhispr`, data in
 `%APPDATA%\FigureWhispr`), so it can sit beside a stock OpenWhispr install. On
 its first launch it copies the OpenWhispr profile from `%APPDATA%\open-whispr`:
 settings, API keys, dictionary, history and recordings. Caches, the OpenWhispr
-sign-in and workspace policy stay behind. Downloaded models are shared, not
-copied. Both apps can run at once, but only one should own a given hotkey.
+sign-in and workspace policy stay behind. Notes, folders and chats made while
+signed in to OpenWhispr show up as this computer's own. Downloaded models are
+shared, not copied. Both apps can run at once, but only one should own a given
+hotkey.
+
+If the copy fails (a full disk, a database OpenWhispr has locked), FigureWhispr
+says so and closes without creating a profile, and tries once more on the next
+launch. After a second failure it starts without the import.
 
 ## Bringing the OpenWhispr account back
 

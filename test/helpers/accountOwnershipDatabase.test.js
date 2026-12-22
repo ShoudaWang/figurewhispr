@@ -561,3 +561,52 @@ test("a guest import stays device-owned and cannot reuse an account's folder", (
     .get(note.folder_id);
   assert.deepEqual({ ...folder }, { name: "Imported", account_id: null });
 });
+
+test("without accounts, private rows of an imported profile become the device's", (t) => {
+  const { manager, sqlite } = createDatabaseManager();
+  installTransactionShim(sqlite);
+  t.after(() => sqlite.close());
+  sqlite.exec(`
+    ALTER TABLE agent_conversations ADD COLUMN space_id INTEGER;
+    CREATE UNIQUE INDEX idx_folders_space_legacy_name ON folders(space_id, name)
+      WHERE deleted_at IS NULL AND account_id IS NULL;
+    INSERT INTO folders (id, name, space_id, account_id) VALUES
+      (1, 'Personal', 1, NULL),
+      (2, 'Personal', 1, 'account-a'),
+      (3, 'Work', 1, 'account-a'),
+      (4, 'Work', 1, 'account-b');
+    INSERT INTO notes (id, title, content, folder_id, space_id, account_id) VALUES
+      (1, 'guest', '', 1, 1, NULL),
+      (2, 'personal', '', 2, 1, 'account-a'),
+      (3, 'work a', '', 3, 1, 'account-a'),
+      (4, 'work b', '', 4, 1, 'account-b'),
+      (5, 'team', '', NULL, 2, NULL);
+    INSERT INTO agent_conversations (id, folder_id, space_id, account_id) VALUES
+      (1, 4, 1, 'account-b');
+  `);
+  assert.deepEqual(manager.adoptAccountRows(), { folders: 3, notes: 3, conversations: 1 });
+
+  const scope = manager._accountScopeCondition("notes");
+  const visible = sqlite
+    .prepare(`SELECT title, folder_id FROM notes WHERE ${scope.sql} ORDER BY id`)
+    .all(...scope.params)
+    .map(({ title, folder_id: folder }) => [title, folder]);
+  assert.deepEqual(visible, [
+    ["guest", 1],
+    ["personal", 1],
+    ["work a", 3],
+    ["work b", 3],
+  ]);
+  assert.deepEqual(
+    sqlite
+      .prepare("SELECT id, account_id FROM folders ORDER BY id")
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { id: 1, account_id: null },
+      { id: 3, account_id: null },
+    ]
+  );
+  assert.equal(sqlite.prepare("SELECT folder_id FROM agent_conversations").get().folder_id, 3);
+  assert.deepEqual(manager.adoptAccountRows(), { folders: 0, notes: 0, conversations: 0 });
+});

@@ -295,6 +295,51 @@ class DatabaseManager {
       typeof accountId === "string" && accountId.trim().length > 0 ? accountId.trim() : null;
   }
 
+  /**
+   * Builds without OpenWhispr accounts never have an active account, so private
+   * notes, folders and chats made while signed in to OpenWhispr (an imported
+   * profile) would stay hidden for good. Hands them to the device. Team rows
+   * carry no account and stay with their workspace.
+   */
+  adoptAccountRows() {
+    const inPrivateSpace =
+      "account_id IS NOT NULL AND space_id IN (SELECT id FROM spaces WHERE kind = 'private')";
+    const adopt = this.db.transaction(() => {
+      // Device-owned folder names are unique per space, so a second folder of
+      // the same name (each account had its own defaults) joins the first.
+      const folders = this.db
+        .prepare(
+          `SELECT id, space_id, name FROM folders WHERE ${inPrivateSpace} AND deleted_at IS NULL ORDER BY id`
+        )
+        .all();
+      const findTwin = this.db.prepare(
+        "SELECT id FROM folders WHERE space_id = ? AND name = ? AND account_id IS NULL AND deleted_at IS NULL"
+      );
+      for (const folder of folders) {
+        const twin = findTwin.get(folder.space_id, folder.name);
+        if (twin) {
+          this.db
+            .prepare("UPDATE notes SET folder_id = ? WHERE folder_id = ?")
+            .run(twin.id, folder.id);
+          this.db
+            .prepare("UPDATE agent_conversations SET folder_id = ? WHERE folder_id = ?")
+            .run(twin.id, folder.id);
+          this.db.prepare("DELETE FROM folders WHERE id = ?").run(folder.id);
+        } else {
+          this.db.prepare("UPDATE folders SET account_id = NULL WHERE id = ?").run(folder.id);
+        }
+      }
+      const { changes: notes } = this.db
+        .prepare(`UPDATE notes SET account_id = NULL WHERE ${inPrivateSpace}`)
+        .run();
+      const { changes: conversations } = this.db
+        .prepare(`UPDATE agent_conversations SET account_id = NULL WHERE ${inPrivateSpace}`)
+        .run();
+      return { folders: folders.length, notes, conversations };
+    });
+    return adopt();
+  }
+
   _accountScopeCondition(tableName) {
     return {
       sql: `((${tableName}.account_id IS NULL AND EXISTS (

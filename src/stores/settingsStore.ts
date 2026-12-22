@@ -102,7 +102,7 @@ import {
 } from "../utils/dictionaryPromptCap";
 import type { EnterpriseSetupMode } from "../types/enterpriseIdentity";
 import { getManagedScopeResolution } from "./enterpriseIdentityStore";
-import { OPENWHISPR_CLOUD_ENABLED } from "../config/accounts";
+import { ACCOUNTS_ENABLED, OPENWHISPR_CLOUD_ENABLED } from "../config/accounts";
 import { ULTRAFAST_PREVIEW_DEFAULT } from "../helpers/ultrafastTranscription.js";
 
 let _ReasoningService: typeof import("../services/ReasoningService").default | null = null;
@@ -1968,7 +1968,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   keepTranscriptionInClipboard: readBoolean("keepTranscriptionInClipboard", false),
   noteFilesEnabled: readBoolean("noteFilesEnabled", false),
   noteFilesPath: readString("noteFilesPath", ""),
-  isSignedIn: readBoolean("isSignedIn", false),
+  // A profile imported from OpenWhispr may still say it is signed in.
+  isSignedIn: ACCOUNTS_ENABLED && readBoolean("isSignedIn", false),
 
   transcriptionMode: (() => {
     const v = readString("transcriptionMode", "openwhispr");

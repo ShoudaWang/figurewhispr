@@ -29,11 +29,13 @@ const MAX_RESTARTS_PER_SESSION = 3;
 // verifies the old process is really gone before spawning its replacement.
 const RESTART_EXIT_WAIT_MS = 2000;
 
+// Its own folder: a stock OpenWhispr on the same computer keeps "qdrant-data",
+// and an index can't be shared (one process per folder, other note ids).
 const STORAGE_DIR = path.join(
   os.homedir(),
   ".cache",
   "openwhispr",
-  process.env.NODE_ENV === "development" ? "qdrant-data-dev" : "qdrant-data"
+  process.env.NODE_ENV === "development" ? "qdrant-data-dev" : "qdrant-data-figurewhispr"
 );
 
 // Emits "restarted" (port) after a successful unhealthy-restart so the

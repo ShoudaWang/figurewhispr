@@ -21,6 +21,7 @@ function withLocalConnectorPolicy(getPolicyState, accountsEnabled = accountsEnab
 
 module.exports = {
   LOCAL_CONNECTOR_SCOPE,
+  accountsEnabledFromEnv,
   withLocalConnectorScope,
   withLocalConnectorPolicy,
 };

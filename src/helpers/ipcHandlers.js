@@ -163,7 +163,7 @@ const {
   prewarmGeminiUltrafast,
   listGeminiUltrafastModels,
 } = require("./geminiUltrafast");
-const { registerGoogleAccountIpc } = require("./googleAccount");
+const { registerGoogleAccountIpc, eraseStoredAccount } = require("./googleAccount");
 const AudioStorageManager = require("./audioStorage");
 const { SkillLibrary } = require("./skills/skillLibrary");
 const { registerSkillsIpc } = require("./skills/skillsIpc");
@@ -1777,7 +1777,22 @@ class IPCHandlers {
   }
 
   setupHandlers() {
-    registerGoogleAccountIpc();
+    registerGoogleAccountIpc({
+      calendar: {
+        getClientId: () => this.googleCalendarManager?.oauth?.getClientId(),
+        getEmails: () => this.databaseManager.getGoogleAccounts().map(({ email }) => email),
+      },
+    });
+    // Settings sync restarts the app to apply what another device saved.
+    ipcMain.handle("google-account-get-activity", () => ({
+      busy:
+        this.windowManager.getTrayStatus() !== "idle" ||
+        this._audioFeaturePolicy?.hasJobs() === true,
+      focused: Boolean(BrowserWindow.getFocusedWindow()),
+    }));
+    ipcMain.handle("google-account-save-startup-settings", (_event, settings) =>
+      this.environmentManager.saveStartupSettings(settings)
+    );
     // Each handler takes at most one renderer argument, so the job's signal
     // always lands after it and can't be supplied by the renderer.
     const handleAudioFeature = (channel, purpose, handler) =>
@@ -4785,6 +4800,13 @@ class IPCHandlers {
       } catch (e) {
         errors.push(`GCal revoke: ${e.message}`);
       }
+      // Sign out of settings sync before anything is reset: a login that
+      // outlived it would upload the defaults over the user's saved settings.
+      try {
+        await eraseStoredAccount();
+      } catch (e) {
+        errors.push(`Google account: ${e.message}`);
+      }
 
       // Revoke every connector login stored on this device (Slack, Gmail) at
       // its provider, for every account: Settings signs out before this
@@ -4823,35 +4845,41 @@ class IPCHandlers {
         errors.push(`Audio delete: ${e.message}`);
       }
 
-      // Delete downloaded models
-      try {
-        const { getModelsDirForService } = require("./modelDirUtils");
-        const whisperDir = getModelsDirForService("whisper");
-        if (fs.existsSync(whisperDir)) fs.rmSync(whisperDir, { recursive: true, force: true });
-      } catch (e) {
-        errors.push(`Whisper models: ${e.message}`);
-      }
-      try {
-        await this.parakeetManager?.deleteAllParakeetModels();
-      } catch (e) {
-        errors.push(`Parakeet models: ${e.message}`);
-      }
-      try {
-        await this.diarizationManager?.deleteModels();
-      } catch (e) {
-        errors.push(`Diarization models: ${e.message}`);
-      }
-      try {
-        const modelManager = require("./modelManagerBridge").default;
-        await modelManager.deleteAllModels();
-      } catch (e) {
-        errors.push(`LLM models: ${e.message}`);
+      // Delete downloaded models, unless a stock OpenWhispr on this computer has a
+      // profile: both apps read the same model folders.
+      const sharesCaches = fs.existsSync(path.join(app.getPath("appData"), "open-whispr"));
+      if (!sharesCaches) {
+        try {
+          const { getModelsDirForService } = require("./modelDirUtils");
+          const whisperDir = getModelsDirForService("whisper");
+          if (fs.existsSync(whisperDir)) fs.rmSync(whisperDir, { recursive: true, force: true });
+        } catch (e) {
+          errors.push(`Whisper models: ${e.message}`);
+        }
+        try {
+          await this.parakeetManager?.deleteAllParakeetModels();
+        } catch (e) {
+          errors.push(`Parakeet models: ${e.message}`);
+        }
+        try {
+          await this.diarizationManager?.deleteModels();
+        } catch (e) {
+          errors.push(`Diarization models: ${e.message}`);
+        }
+        try {
+          const modelManager = require("./modelManagerBridge").default;
+          await modelManager.deleteAllModels();
+        } catch (e) {
+          errors.push(`LLM models: ${e.message}`);
+        }
       }
 
       // These caches are not owned by one account. Remove them only through
       // the explicit device-erasure path, never during normal account deletion.
       const homeCacheRoot = path.join(os.homedir(), ".cache", "openwhispr");
-      for (const cacheName of ["embedding-models", "qdrant-data", "qdrant-data-dev", "yt-dlp"]) {
+      const sharedCaches = ["embedding-models", "qdrant-data", "yt-dlp"];
+      const ownCaches = ["qdrant-data-figurewhispr", "qdrant-data-dev"];
+      for (const cacheName of [...ownCaches, ...(sharesCaches ? [] : sharedCaches)]) {
         try {
           fs.rmSync(path.join(homeCacheRoot, cacheName), { recursive: true, force: true });
         } catch (e) {

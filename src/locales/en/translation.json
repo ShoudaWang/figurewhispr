@@ -104,6 +104,10 @@
     }
   },
   "startup": {
+    "importFailed": {
+      "title": "Couldn't copy your OpenWhispr settings",
+      "body": "FigureWhispr tried to copy your settings and history from OpenWhispr, but it didn't finish. Nothing in OpenWhispr was changed.\n\nClose OpenWhispr, check that the disk has free space, then open FigureWhispr again. If the copy fails a second time, FigureWhispr starts without it."
+    },
     "error": {
       "title": "FigureWhispr Startup Error",
       "message": "Failed to start the application:\n\n{{error}}\n\nPlease report this issue."
@@ -6238,6 +6242,9 @@
     "restoredTitle": "Settings restored from your Google account",
     "upToDateTitle": "Settings are up to date",
     "nothingStoredTitle": "No settings are stored in this Google account yet",
+    "deferredTitle": "Your settings are waiting for a restart",
+    "deferredDescription": "FigureWhispr is recording or transcribing. Sync again when it's done.",
+    "reconnectDescription": "Google ended the sign-in for {{email}}, so settings have stopped syncing. Sign in again to resume.",
     "client": {
       "title": "Google OAuth client",
       "description": "Create an OAuth client of type \"Desktop app\" in your Google Cloud project (enable the Google Drive API), then paste its client ID and secret here.",

@@ -681,8 +681,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     cancelSignIn: () => ipcRenderer.invoke("google-account-cancel-sign-in"),
     signOut: () => ipcRenderer.invoke("google-account-sign-out"),
     readSettings: () => ipcRenderer.invoke("google-account-read-settings"),
-    writeSettings: (document) => ipcRenderer.invoke("google-account-write-settings", document),
+    writeSettings: (payload) => ipcRenderer.invoke("google-account-write-settings", payload),
     getDeviceId: () => ipcRenderer.invoke("google-account-device-id"),
+    getActivity: () => ipcRenderer.invoke("google-account-get-activity"),
+    saveStartupSettings: (settings) =>
+      ipcRenderer.invoke("google-account-save-startup-settings", settings),
     onStatusChanged: (callback) => {
       const listener = (_event, status) => callback?.(status);
       ipcRenderer.on("google-account-status-changed", listener);

@@ -29,7 +29,13 @@ test("explicit device cleanup covers models, credentials, caches, and browser se
     assert.ok(source.includes(operation), `device cleanup includes ${operation}`);
   }
 
-  for (const cacheName of ["embedding-models", "qdrant-data", "qdrant-data-dev", "yt-dlp"]) {
+  for (const cacheName of [
+    "embedding-models",
+    "qdrant-data",
+    "qdrant-data-figurewhispr",
+    "qdrant-data-dev",
+    "yt-dlp",
+  ]) {
     assert.ok(source.includes(`"${cacheName}"`), `device cleanup removes ${cacheName}`);
   }
 
@@ -47,6 +53,17 @@ test("explicit device cleanup covers models, credentials, caches, and browser se
 
   assert.ok(source.includes('"connectors"'), "device cleanup removes encrypted connector logins");
   assert.ok(source.includes("PAID_KEY_CHECKS_FILE"), "device cleanup removes paid key checks");
+});
+
+// Settings sync that outlived the reset would upload the defaults over the
+// settings saved in the user's Google account.
+test("device cleanup signs out of Google before it resets any setting", () => {
+  const source = cleanupHandler[1];
+  const signOut = source.indexOf("await eraseStoredAccount()");
+  assert.ok(signOut >= 0, "device cleanup erases the Google login");
+  for (const reset of ["clearAllPersistedData", "clearStorageData", "localStorage.clear()"]) {
+    assert.ok(signOut < source.indexOf(reset), `before ${reset}`);
+  }
 });
 
 test("Reset app removes the skills folder and its versions folder", () => {

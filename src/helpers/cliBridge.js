@@ -165,10 +165,11 @@ class CliBridge {
     await new Promise((resolve) => {
       this.server.close(() => resolve());
     });
+    const { token } = this;
     this.server = null;
     this.port = null;
     this.token = null;
-    this._removeBridgeFile();
+    this._removeBridgeFile(token);
     debugLogger.info("CLI bridge stopped", {}, "cli-bridge");
   }
 
@@ -190,7 +191,14 @@ class CliBridge {
     }
   }
 
-  _removeBridgeFile() {
+  // A stock OpenWhispr running beside this app writes the same file: only the
+  // one that still points here is removed.
+  _removeBridgeFile(token) {
+    try {
+      if (JSON.parse(fs.readFileSync(this.bridgeFilePath, "utf8")).token !== token) return;
+    } catch (err) {
+      if (err.code === "ENOENT") return;
+    }
     try {
       fs.unlinkSync(this.bridgeFilePath);
     } catch (err) {

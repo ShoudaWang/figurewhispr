@@ -17,6 +17,7 @@ const { app, net, safeStorage, ipcMain } = require("electron");
 const debugLogger = require("./debugLogger");
 const { openExternalUrl } = require("./externalUrlOpener");
 const { broadcastToWindows } = require("./windowBroadcast");
+const { sharesCalendarGrant } = require("./connectors/gmailAuth");
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -71,7 +72,7 @@ function getClientConfig() {
 
 function saveClientConfig({ clientId, clientSecret } = {}) {
   const id = typeof clientId === "string" ? clientId.trim() : "";
-  const secret = typeof clientSecret === "string" ? clientSecret.trim() : "";
+  let secret = typeof clientSecret === "string" ? clientSecret.trim() : "";
   if (!id) {
     try {
       fs.unlinkSync(clientConfigPath());
@@ -82,6 +83,12 @@ function saveClientConfig({ clientId, clientSecret } = {}) {
     throw new Error(
       "That does not look like a Google OAuth client ID (…apps.googleusercontent.com)."
     );
+  }
+  if (!secret) {
+    // The form never shows the stored secret, so a blank field for the same
+    // client means "unchanged", not "none".
+    const current = getClientConfig();
+    if (current.clientId === id) secret = current.clientSecret;
   }
   writeFileAtomic(clientConfigPath(), JSON.stringify({ clientId: id, clientSecret: secret }));
 }
@@ -124,7 +131,10 @@ function publicStatus() {
   return {
     configured: Boolean(client.clientId),
     clientSource: client.source,
-    signedIn: Boolean(account),
+    signedIn: Boolean(account) && !account.needsReconnect,
+    // Google ended the login (revoked, expired, password changed): the user
+    // has to sign in again before anything syncs.
+    needsReconnect: account?.needsReconnect === true,
     email: account?.email ?? null,
     name: account?.name ?? null,
     picture: account?.picture ?? null,
@@ -193,9 +203,12 @@ function signIn() {
 
   let server = null;
   let timer = null;
+  let settled = false;
   const entry = {};
   entry.promise = new Promise((resolve, reject) => {
     const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       server?.close();
       activeSignIn = null;
@@ -236,6 +249,11 @@ function signIn() {
           grant_type: "authorization_code",
           code_verifier: verifier,
         });
+        if (settled) {
+          // Cancelled or timed out while Google was answering.
+          send(400, "Sign-in cancelled", "You can close this tab and return to FigureWhispr.");
+          return;
+        }
         if (!tokens.refresh_token) {
           throw new Error("Google did not return a refresh token. Try signing in again.");
         }
@@ -297,27 +315,70 @@ function cancelSignIn() {
   activeSignIn?.cancel?.();
 }
 
-async function signOut() {
+// Google's /revoke ends the account's whole grant to a Cloud project, so signing
+// out of settings sync must not revoke while Google Calendar is connected with
+// the same address on the same project. Set by registerGoogleAccountIpc.
+let calendarGrants = null;
+
+function calendarSharesGrant(email) {
+  if (!calendarGrants) return false;
+  try {
+    return sharesCalendarGrant({
+      gmailClientId: getClientConfig().clientId,
+      calendarClientId: calendarGrants.getClientId(),
+      getCalendarEmails: calendarGrants.getEmails,
+      email,
+    });
+  } catch {
+    // Can't tell: keep a grant Calendar may need. The local tokens go anyway.
+    return true;
+  }
+}
+
+/** `force` revokes even a grant Calendar shares (Reset app data ends both). */
+async function signOut({ force = false } = {}) {
+  cancelSignIn();
   const account = readAccount();
   deleteAccount();
   broadcastStatus();
-  if (account?.refreshToken) {
+  if (account?.refreshToken && (force || !calendarSharesGrant(account.email))) {
     // Best effort: the local copy is gone either way.
     await postForm(REVOKE_URL, { token: account.refreshToken }).catch(() => {});
   }
   return publicStatus();
 }
 
+/** Reset app data: ends the login and deletes the client, tokens and device id. */
+async function eraseStoredAccount() {
+  await signOut({ force: true });
+  fs.rmSync(storageDir(), { recursive: true, force: true });
+}
+
+const notSignedIn = () =>
+  Object.assign(new Error("Not signed in to Google."), { code: "NOT_SIGNED_IN" });
+
 let refreshing = null;
 
-async function getAccessToken() {
+/** `rejected` is an access token Google just refused: it is never handed out again. */
+async function getAccessToken({ rejected = null } = {}) {
   const account = readAccount();
-  if (!account) {
-    throw Object.assign(new Error("Not signed in to Google."), { code: "NOT_SIGNED_IN" });
+  if (!account || account.needsReconnect) throw notSignedIn();
+  if (
+    account.accessToken &&
+    account.accessToken !== rejected &&
+    account.expiresAt - 60_000 > Date.now()
+  ) {
+    return account.accessToken;
   }
-  if (account.accessToken && account.expiresAt - 60_000 > Date.now()) return account.accessToken;
-  if (!refreshing) {
-    refreshing = (async () => {
+  // One refresh at a time, and never one started for another login.
+  if (refreshing?.refreshToken !== account.refreshToken) {
+    const refresh = { refreshToken: account.refreshToken };
+    // The login may have been signed out or replaced while Google answered.
+    const currentLogin = () => {
+      const current = readAccount();
+      return current?.refreshToken === account.refreshToken ? current : null;
+    };
+    refresh.promise = (async () => {
       const { clientId, clientSecret } = getClientConfig();
       try {
         const tokens = await postForm(TOKEN_URL, {
@@ -326,34 +387,43 @@ async function getAccessToken() {
           refresh_token: account.refreshToken,
           grant_type: "refresh_token",
         });
+        const current = currentLogin();
+        if (!current) throw notSignedIn();
         const next = {
-          ...account,
+          ...current,
           accessToken: tokens.access_token,
           expiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,
         };
         writeAccount(next);
         return next.accessToken;
       } catch (error) {
-        if (error.code === "invalid_grant") {
-          // Revoked or expired: the user has to sign in again.
-          deleteAccount();
+        const current = error.code === "invalid_grant" ? currentLogin() : null;
+        if (current) {
+          // Revoked or expired: Settings asks the user to sign in again.
+          const { email, name, picture } = current;
+          writeAccount({ email, name, picture, refreshToken: "", needsReconnect: true });
           broadcastStatus();
         }
         throw error;
       } finally {
-        refreshing = null;
+        if (refreshing === refresh) refreshing = null;
       }
     })();
+    refreshing = refresh;
   }
-  return refreshing;
+  return refreshing.promise;
 }
 
 async function driveFetch(url, init = {}) {
+  const send = (token) =>
+    request(url, {
+      ...init,
+      headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
+    });
   const token = await getAccessToken();
-  const response = await request(url, {
-    ...init,
-    headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
-  });
+  let response = await send(token);
+  // Refused before its stated expiry (clock skew, a revoked access token).
+  if (response.status === 401) response = await send(await getAccessToken({ rejected: token }));
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw Object.assign(new Error(`Google Drive request failed (${response.status})`), {
@@ -368,7 +438,7 @@ async function findSettingsFile() {
   const params = new URLSearchParams({
     spaces: "appDataFolder",
     q: `name='${SETTINGS_FILE_NAME}' and trashed=false`,
-    fields: "files(id,modifiedTime)",
+    fields: "files(id,modifiedTime,md5Checksum)",
     orderBy: "modifiedTime desc",
     pageSize: "10",
   });
@@ -377,23 +447,40 @@ async function findSettingsFile() {
   return data.files?.[0] ?? null;
 }
 
-/** Returns the stored settings document, or null when none has been uploaded yet. */
+// Names the stored content, so a writer can tell whether it is still what it read.
+const revisionOf = (file) => (file ? file.md5Checksum || file.modifiedTime || file.id : null);
+
+/**
+ * Returns `{ document, revision }`. `document` is null when none has been
+ * uploaded yet (or it can't be read); `revision` goes back to
+ * writeRemoteSettings.
+ */
 async function readRemoteSettings() {
   const file = await findSettingsFile();
-  if (!file) return null;
+  if (!file) return { document: null, revision: null };
   const response = await driveFetch(`${DRIVE_FILES_URL}/${file.id}?alt=media`);
   const text = await response.text();
   try {
-    return JSON.parse(text);
+    return { document: JSON.parse(text), revision: revisionOf(file) };
   } catch {
-    return null;
+    return { document: null, revision: revisionOf(file) };
   }
 }
 
-async function writeRemoteSettings(document) {
+/**
+ * Stores the document, unless another device has saved since `revision` was
+ * read (code CONFLICT). Drive has no conditional write, so two saves within the
+ * same moment can still cross; the next sync merges what the later one missed.
+ */
+async function writeRemoteSettings({ document, revision } = {}) {
   if (!document || typeof document !== "object") throw new Error("Invalid settings document");
   const body = JSON.stringify(document);
   const file = await findSettingsFile();
+  if (revision !== undefined && revisionOf(file) !== revision) {
+    throw Object.assign(new Error("Another device just saved its settings. Try again."), {
+      code: "CONFLICT",
+    });
+  }
   if (file) {
     await driveFetch(`${DRIVE_UPLOAD_URL}/${file.id}?uploadType=media`, {
       method: "PATCH",
@@ -442,7 +529,9 @@ const toResult = (fn) => async (_event, payload) => {
   }
 };
 
-function registerGoogleAccountIpc() {
+/** `calendar` ({ getClientId, getEmails }) tells sign-out when Calendar shares the grant. */
+function registerGoogleAccountIpc({ calendar } = {}) {
+  calendarGrants = calendar ?? null;
   ipcMain.handle(
     "google-account-status",
     toResult(async () => publicStatus())
@@ -480,7 +569,7 @@ function registerGoogleAccountIpc() {
   );
   ipcMain.handle(
     "google-account-write-settings",
-    toResult((doc) => writeRemoteSettings(doc))
+    toResult((payload) => writeRemoteSettings(payload))
   );
   ipcMain.handle(
     "google-account-device-id",
@@ -490,6 +579,7 @@ function registerGoogleAccountIpc() {
 
 module.exports = {
   registerGoogleAccountIpc,
+  eraseStoredAccount,
   getClientConfig,
   publicStatus,
   STATUS_EVENT,

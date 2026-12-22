@@ -86,11 +86,8 @@ process.env.OPENWHISPR_CHANNEL = APP_CHANNEL;
 function configureChannelUserDataPath() {
   if (APP_CHANNEL === "production") {
     // FigureWhispr keeps its own profile, so it can sit beside a stock
-    // OpenWhispr install; the first launch brings that install's settings over.
-    const appData = app.getPath("appData");
-    const userDataPath = path.join(appData, "FigureWhispr");
-    importLegacyUserData(path.join(appData, "open-whispr"), userDataPath);
-    app.setPath("userData", userDataPath);
+    // OpenWhispr install.
+    app.setPath("userData", path.join(app.getPath("appData"), "FigureWhispr"));
     return;
   }
 
@@ -100,6 +97,28 @@ function configureChannelUserDataPath() {
 
 const { importLegacyUserData } = require("./src/helpers/legacyUserDataImport");
 configureChannelUserDataPath();
+
+// The lock lives in the profile folder set above. Taken before the import, so
+// two launches at once can't both copy, or one start on the other's half copy.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+
+// The first launch brings a stock OpenWhispr install's settings over.
+if (gotSingleInstanceLock && APP_CHANNEL === "production") {
+  const imported = importLegacyUserData(
+    path.join(app.getPath("appData"), "open-whispr"),
+    app.getPath("userData")
+  );
+  if (imported === "failed") {
+    const i18n = require("./src/helpers/i18nMain");
+    i18n.changeLanguage(app.getPreferredSystemLanguages()[0]);
+    dialog.showErrorBox(
+      i18n.i18nMain.t("startup.importFailed.title"),
+      i18n.i18nMain.t("startup.importFailed.body")
+    );
+    // Starting now would create a new profile, which is never imported over.
+    process.exit(1);
+  }
+}
 
 // Load userData .env (contains DICTATION_KEY, API keys, etc.) early — before
 // hotkey registration, which needs DICTATION_KEY before the renderer loads.
@@ -264,8 +283,6 @@ const protocolRegistered =
 if (!protocolRegistered) {
   console.warn(`[Auth] Failed to register ${OAUTH_PROTOCOL}:// protocol handler`);
 }
-
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!gotSingleInstanceLock) {
   console.warn(
@@ -518,6 +535,16 @@ function initializeCoreManagers() {
     binding: accountScopeBinding.read(),
   });
   if (bootAccountId) databaseManager.setActiveAccountId(bootAccountId);
+  if (!require("./src/helpers/connectors/localConnectorScope").accountsEnabledFromEnv()) {
+    try {
+      const adopted = databaseManager.adoptAccountRows();
+      if (adopted.folders || adopted.notes || adopted.conversations) {
+        debugLogger.info("Showing notes made with an OpenWhispr account", adopted, "database");
+      }
+    } catch (error) {
+      debugLogger.warn("Could not adopt account rows", { error: error.message }, "database");
+    }
+  }
   clipboardManager = new ClipboardManager();
   const { createConnectorManager } = require("./src/helpers/connectors/connectorManager");
   const { createPendingActions } = require("./src/helpers/connectors/pendingActions");

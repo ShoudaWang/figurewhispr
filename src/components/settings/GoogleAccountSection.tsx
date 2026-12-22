@@ -18,9 +18,18 @@ import {
   setAutoSyncEnabled,
   syncNow,
   uploadSettings,
+  type SyncOutcome,
 } from "../../services/googleSettingsSync";
 
 const CLOUD_CONSOLE_URL = "https://console.cloud.google.com/apis/credentials";
+
+const OUTCOME_TITLES: Record<SyncOutcome, string> = {
+  applied: "restoredTitle",
+  uploaded: "uploadedTitle",
+  unchanged: "upToDateTitle",
+  deferred: "deferredTitle",
+  empty: "nothingStoredTitle",
+};
 
 type Busy = null | "signIn" | "signOut" | "sync" | "upload" | "restore" | "saveClient";
 
@@ -62,6 +71,14 @@ export default function GoogleAccountSection(): React.ReactElement {
       variant: "destructive",
     });
 
+  const reportOutcome = (outcome: SyncOutcome, { quietly = false } = {}) => {
+    if (quietly && outcome === "unchanged") return;
+    toast({
+      title: t(`googleAccount.${OUTCOME_TITLES[outcome]}`),
+      ...(outcome === "deferred" ? { description: t("googleAccount.deferredDescription") } : {}),
+    });
+  };
+
   const run = async (kind: Busy, action: () => Promise<void>) => {
     setBusy(kind);
     try {
@@ -96,10 +113,7 @@ export default function GoogleAccountSection(): React.ReactElement {
         description: t("googleAccount.signedInDescription", { email: result.data.email ?? "" }),
       });
       // First sign-in: take the account's settings if it has any, else upload ours.
-      const outcome = await syncNow();
-      if (outcome === "uploaded") {
-        toast({ title: t("googleAccount.uploadedTitle") });
-      }
+      reportOutcome(await syncNow(), { quietly: true });
     });
 
   const handleSignOut = () =>
@@ -111,27 +125,17 @@ export default function GoogleAccountSection(): React.ReactElement {
 
   const handleSyncNow = () =>
     run("sync", async () => {
-      const outcome = await syncNow();
-      toast({
-        title:
-          outcome === "uploaded"
-            ? t("googleAccount.uploadedTitle")
-            : outcome === "applied"
-              ? t("googleAccount.restoredTitle")
-              : t("googleAccount.upToDateTitle"),
-      });
+      reportOutcome(await syncNow());
     });
 
   const handleUpload = () =>
     run("upload", async () => {
-      await uploadSettings();
-      toast({ title: t("googleAccount.uploadedTitle") });
+      reportOutcome(await uploadSettings());
     });
 
   const handleRestore = () =>
     run("restore", async () => {
-      const found = await restoreSettings();
-      if (!found) toast({ title: t("googleAccount.nothingStoredTitle") });
+      reportOutcome(await restoreSettings());
     });
 
   if (!api) {
@@ -329,7 +333,11 @@ export default function GoogleAccountSection(): React.ReactElement {
             <SettingsPanelRow>
               <SettingsRow
                 label={t("googleAccount.signInLabel")}
-                description={t("googleAccount.signInDescription")}
+                description={
+                  status.needsReconnect
+                    ? t("googleAccount.reconnectDescription", { email: status.email ?? "" })
+                    : t("googleAccount.signInDescription")
+                }
               >
                 <div className="flex gap-2">
                   {busy === "signIn" && (
